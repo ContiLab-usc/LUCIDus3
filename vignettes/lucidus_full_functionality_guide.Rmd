@@ -283,6 +283,20 @@ cluster definition. This guide fits at `Rho_* = 0` throughout for simplicity
 and speed; the 3-model tutorials walk through the penalized-screen-then-
 zero-penalty-refit workflow that real feature selection uses.
 
+One argument that is easy to overlook: `init_omic.data.model`, the `mclust`
+covariance geometry the EM is initialised from. Since 3.3.0 it defaults to
+`"auto"`, which selects the geometry by BIC **per omics layer**, restricted to
+the geometries that layer's `n` and number of features can identify. Two
+layers of a parallel fit can therefore end up with different geometries, which
+is usually what you want when they are, say, methylation and transcriptomics.
+The previous fixed default was `"EEV"`; pass it explicitly to reproduce older
+results. `NULL` searches every `mclust` geometry without the identifiability
+filter -- it returns the same choice in practice and is far slower, so it is
+kept only for backward compatibility. The geometry actually used is reported
+on the fit as `fit$init_omic.data.model`, one entry per layer, and it is that
+concrete value -- never the string `"auto"` -- that `summary()` counts
+parameters from and `boot_lucid()` refits under.
+
 ### 7.1 Early model
 
 Early integration concatenates every omics layer into one matrix and fits
@@ -547,6 +561,28 @@ selection, zero-penalty refit for estimation) is worth remembering; the
 3-model tutorials walk through doing it by hand for cases where more control
 over the refit is needed than `lucid()`'s default gives.
 
+As of 3.3.0 that refit applies to **all three integration strategies**
+(previously only to early, so a penalized parallel or serial fit returned
+shrunk coefficients), and `tune_lucid()` accepts a penalty **vector** for
+serial models too (previously an error). Three fields on the returned object
+record the outcome:
+
+| Field | Meaning |
+|---|---|
+| `fit$Rho` | the penalty that was **tuned** -- what selected the features |
+| `fit$Rho_fit` | the penalty the returned **estimates** were produced under; zero after a selection refit. `boot_lucid()` reads this one |
+| `fit$selection` | what the penalty dropped, in the **original** feature space (`FALSE` = dropped), plus `degenerate_G`/`degenerate_Z` if nothing survived and the model was refit on everything |
+
+`get_selected_G()`/`get_selected_Z()` read `fit$selection` when it is present,
+so they answer in the original feature space. (Before 3.3.0 they read
+`fit$select`, which after the refit describes the *reduced* dimensions and is
+all `TRUE` -- so they reported "nothing was dropped" on exactly the fits where
+something was.)
+
+One consequence worth knowing: because the refit is on the reduced feature set,
+`summary(fit)$BIC` is computed on those reduced dimensions and so need not equal
+the `BIC` in the tuning table that selected the candidate.
+
 ### 8.1 `tune_lucid()` with a small early-model grid
 
 ```{r tune-lucid, warning=FALSE}
@@ -575,6 +611,22 @@ head(tune_early$tune_list)
 `tune_list` has one row per grid candidate, with its fitted `K`/penalty
 combination and its BIC; the lowest BIC in this table is the candidate
 `lucid()` (below) would have selected automatically.
+
+The element names differ by model type -- `tune_list`/`res_model`/`best_model`
+for early, `tune_K`/`model_list`/`model_opt` for parallel and serial -- and a
+serial table now carries named `K`, `Rho_G`, `Rho_Z_Mu`, `Rho_Z_Cov` and `BIC`
+columns (it used to be an unnamed one-column list-matrix with no penalty
+columns at all).
+
+A note on reading those BIC values: the covariance contribution is charged as
+the *unconstrained* `K*M*(M+1)/2` regardless of the `mclust` geometry actually
+fitted, which inflates BIC and biases `K` selection towards smaller `K`. The
+default is kept so previously reported numbers reproduce; pass
+`summary(fit, geometry_df = TRUE)` (or set
+`options(LUCIDus.geometry_df = TRUE)`) for the geometry-aware count.
+`?summary_lucid` lists the full set of caveats, including that `Rho_Z_Cov`
+earns no degrees-of-freedom credit and that BIC is not comparable across
+`lucid_model`.
 
 ### 8.2 `lucid()` wrapper (auto-tune over K for early model)
 
@@ -926,6 +978,14 @@ workflow produces exactly that kind of model. This guide bootstraps
 `fit_early`/`fit_parallel`/`fit_serial` directly since they were already fit
 at `Rho_* = 0`.
 
+A `lucid()` fit made *with* a penalty is already such a model -- it was refit
+unpenalized on the survivors -- so it bootstraps directly, and the data is
+narrowed to those features automatically so every replicate matches the point
+estimates. This matters: before 3.3.0 `boot_lucid()` read `fit$Rho` (the tuned
+penalty), concluded the model was penalized, and silently refit it at zero
+penalty on the **full** feature set, so the intervals described a different
+model than the printed estimates.
+
 Runtime note: this section uses small `R` for tutorial speed; a real analysis
 needs enough bootstrap replicates (typically several hundred) for the
 resulting intervals to be stable.
@@ -977,6 +1037,106 @@ With only `R = 2` replicates here the interval is not meaningful -- this
 chunk exists to show the *output format*, not to draw
 real conclusions; a real bootstrap needs `R` in the hundreds.
 
+### 11.1 Running the bootstrap and tuning on multiple cores
+
+A real bootstrap needs hundreds of replicates, and each replicate is a
+complete, independent model refit -- so the work parallelizes almost
+perfectly. `boot_lucid()` and `tune_lucid()` both take a `parallel` argument
+(`"no"`, the default; `"multicore"`; or `"snow"`) plus `ncpus`. `"multicore"`
+forks the current session and is the fastest option on macOS and Linux;
+`"snow"` starts a socket cluster and also works on Windows. Nothing about the
+serial default changes -- `parallel = "no"` is exactly the behaviour shown in
+every chunk above.
+
+`tune_lucid()` fits each grid point from a fixed `seed`, so its result is
+identical whichever backend you pick -- only the wall-clock time differs. A
+parallel bootstrap instead draws its replicate resamples from parallel
+random-number streams, so a reproducible parallel bootstrap needs the
+`"L'Ecuyer-CMRG"` generator and a seed set *before* the call; the chunk below
+switches to it and restores the default afterwards.
+
+```{r parallel-setup}
+n_cores <- 2L
+backend <- if (.Platform$OS.type == "windows") "snow" else "multicore"
+```
+
+```{r parallel-bootstrap, warning=FALSE}
+old_kind <- RNGkind("L'Ecuyer-CMRG")
+set.seed(106)
+
+boot_early_mc <- boot_lucid(
+  G = d$G,
+  Z = Z_early_miss,
+  Y = d$Y_normal,
+  CoG = d$CoG,
+  CoY = d$CoY,
+  model = fit_early,
+  R = 30,
+  conf = 0.9,
+  parallel = backend,
+  ncpus = n_cores
+)
+
+RNGkind(old_kind[1])  # restore the default generator
+summary(fit_early, boot.se = boot_early_mc)
+```
+
+`R = 30` on two cores still runs in a couple of seconds here; scaled up to
+`R = 500` on, say, eight cores, the same call is roughly eight times faster
+than the serial default.
+
+```{r parallel-tune, warning=FALSE}
+tune_early_mc <- tune_lucid(
+  G = d$G,
+  Z = d$Z_early,
+  Y = d$Y_normal,
+  CoG = d$CoG,
+  CoY = d$CoY,
+  family = "normal",
+  lucid_model = "early",
+  K = 2:3,
+  Rho_G = 0,
+  Rho_Z_Mu = 0,
+  Rho_Z_Cov = 0,
+  max_itr = 6,
+  max_tot.itr = 24,
+  seed = 104,
+  parallel = backend,
+  ncpus = n_cores
+)
+
+tune_early_mc$tune_list
+all.equal(tune_early_mc$tune_list, tune_early$tune_list)
+```
+
+The tuning table is the same one produced serially in section 8.1 -- the
+`all.equal()` check confirms it; the `parallel` argument changes only how the
+grid is dispatched, not what it returns.
+
+### 11.2 Stability of the clusters across resamples (3.3.1)
+
+Each replicate is warm-started from the fitted model
+(`boot_init = "reference"`, the default) and its cluster labels are aligned
+to the fit by posterior overlap, including the stage-to-stage coefficients of
+a serial model. Every replicate gets its own seed drawn in advance, so since
+3.3.1 `set.seed()` alone makes a run reproducible, however many cores it uses.
+Two outputs tell you whether the resamples reproduce the same clusters at all:
+
+- `stability$units`: per stage and layer, the adjusted Rand index of each
+  replicate's cluster assignment against the fit, and the spread of the
+  cluster sizes;
+- `boot_lucid_table()`: a tidy table with percentile intervals and the share
+  of replicates agreeing in sign with each estimate.
+
+For multi-stage serial models fitted on small samples, a small `Beta_ridge`
+in `estimate_lucid()` keeps the stage-to-stage coefficients finite when a
+cluster is (nearly) perfectly predicted by the previous stage.
+
+```{r boot-stability}
+boot_serial$stability$units
+head(boot_lucid_table(boot_serial, fit_serial))
+```
+
 ## 12) Visualization
 
 ### 12.1 Path Diagram: `plot()`
@@ -988,23 +1148,74 @@ structural view -- what connects to what, and how strongly -- complementary
 to the omics-profile view in the next section, which shows what the
 clusters actually look like in the omics data.
 
+As of 3.3.0 **all three integration strategies have a Sankey method** (both
+previously raised "still under development"), sharing one visual language and
+one set of appearance options:
+
+* **early** -- exposures to the latent clusters, clusters to the omics features
+  and to the outcome;
+* **parallel** -- exposures to *each layer's own* clusters, those clusters to
+  that layer's omics features, and every layer's clusters to the shared
+  outcome. Cluster nodes are labelled with their layer;
+* **serial** -- the chain, left to right: exposures to stage 1's clusters, each
+  stage's clusters to the next stage's clusters (the transition coefficients),
+  every stage's clusters to its own omics features, and the final stage's
+  clusters to the outcome.
+
+An omics feature name that occurs in more than one layer or stage is prefixed
+with its block, so the two remain distinct nodes rather than silently merging
+into one and pooling their flows.
+
 ```{r plotting, warning=FALSE}
 plot_early <- plot(fit_early)
-plot_parallel <- try(plot(fit_parallel), silent = TRUE)
-plot_serial <- try(plot(fit_serial), silent = TRUE)
+plot_parallel <- plot(fit_parallel)
+# Serial defaults: the chain alone (omics = "none"), with widths scaled within
+# block -- a serial model's cluster-to-cluster transition coefficients regress
+# on a posterior probability in [0, 1] and so run far larger than the other
+# blocks, which on one shared scale would crush everything else to hairlines.
+plot_serial <- plot(fit_serial)
 
-class(plot_early)
-if (inherits(plot_parallel, "try-error")) {
-  "plot(fit_parallel) returned try-error in this build (parallel plot is under development)."
-} else {
-  class(plot_parallel)
-}
-if (inherits(plot_serial, "try-error")) {
-  "plot(fit_serial) returned try-error in this build (serial plot is under development)."
-} else {
-  class(plot_serial)
-}
+# Each strategy has a different topology, so the diagrams differ in size.
+vapply(list(early = plot_early, parallel = plot_parallel, serial = plot_serial),
+       function(p) c(nodes = nrow(p$x$nodes), links = nrow(p$x$links)),
+       numeric(2))
 ```
+
+Early integration -- one cluster variable, so one `G -> X -> Z/Y` fan:
+
+```{r plotting-early, warning=FALSE}
+plot_early
+```
+
+Parallel integration -- one cluster variable **per layer**, each fed by the
+same exposures and each feeding the shared outcome. Cluster nodes carry their
+layer name, so `methylome Cluster 2` and `miRNA Cluster 2` stay distinct (a
+layer's own name is used when `Z` is a named list, otherwise `Layer 1`,
+`Layer 2`, ...):
+
+```{r plotting-parallel, warning=FALSE}
+plot_parallel
+```
+
+Serial integration -- the chain. Read it left to right: exposures into stage
+1's clusters, then **stage 1's clusters into stage 2's clusters** (those links
+are the transition coefficients, the parameters a serial model exists to
+estimate), and the final stage's clusters into the outcome. **The omics
+features are not drawn by default**, so every column holds one kind of node:
+drawing each feature individually would put stage *s*'s omics in the same
+column as stage *s+1*'s clusters, because a Sankey takes a node's column from
+the longest path into it. Use `omics = "aggregate"`, `"features"` or
+`"per_stage"` to bring them in, and `plot_cluster_omic_profile()` for the
+per-feature view (`?plot.lucid_serial`):
+
+```{r plotting-serial, warning=FALSE}
+plot_serial
+```
+
+Node types are the same in all three: exposures (`G`), latent clusters (`X`),
+omics features (`Z`) and the outcome (`Y`), coloured by type. Link colour is
+the sign of the effect and link width its magnitude, subject to the
+`link_scale` caveat above.
 
 ### 12.2 Cluster Omics Profiles: `plot_cluster_omic_profile()`
 

@@ -35,7 +35,10 @@ test_that("unsupervised early binary report uses weighted latent-state regressio
   invisible(capture.output(fit <- estimate_lucid(
     lucid_model = "early", G = G, Z = Z, Y = Y, CoY = CoY, K = 2,
     useY = FALSE, family = "binary", init_par = "random", seed = 73,
-    max_itr = 20, max_tot.itr = 40
+    max_itr = 20, max_tot.itr = 40,
+    # 3.3.1: the weighted estimator is opt-in for useY = FALSE (the default is
+    # "pip", tested in test-331-serial-stability.R)
+    outcome_method = "weighted"
   )))
   long <- data.frame(Y = rep(Y, each = 2),
                      state = factor(rep(1:2, times = n), levels = 1:2),
@@ -70,7 +73,8 @@ test_that("unsupervised parallel report uses weighted joint-state regression", {
   invisible(capture.output(fit <- estimate_lucid(
     lucid_model = "parallel", G = G, Z = Z, Y = Y, CoY = CoY,
     K = c(2, 2), useY = FALSE, family = "binary", init_par = "random",
-    seed = 74, max_itr = 12, max_tot.itr = 24
+    seed = 74, max_itr = 12, max_tot.itr = 24,
+    outcome_method = "weighted"  # opt-in since 3.3.1 (see above)
   )))
   grid <- expand.grid(1:2, 1:2)
   long <- data.frame(

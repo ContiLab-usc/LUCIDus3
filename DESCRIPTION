@@ -1,6 +1,6 @@
 Package: LUCIDus
 Title: LUCID with Multiple Omics Data
-Version: 3.2.1
+Version: 3.3.1
 Authors@R: c(
     person("Qiran", "Jia", , "qiranjia@usc.edu", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0002-0790-5967")),
@@ -9,7 +9,7 @@ Authors@R: c(
            role = "aut",
            comment = c(ORCID = "0000-0003-2413-732X")),
     person(given = "David", family = "Conti", 
-           email = "dconti@usc.med.edu", role = "ths",
+           email = "david.conti@cuanschutz.edu", role = "ths",
            comment = c(ORCID = "0000-0002-2941-7833")),
     person(given = "Jesse", family = "Goodrich", 
            role = "ctb",
@@ -21,9 +21,10 @@ Description: Implements Latent Unknown Clusters By Integrating Multi-omics Data
     Supports three integration strategies: early, parallel, and serial.
     Provides model fitting and tuning, lasso-type regularization for exposure
     and omics feature selection, handling of missing data, including both
-    sporadic and complete-case patterns, prediction, and g-computation for
+    sporadic and list-wise patterns, prediction, and g-computation for
     estimating causal effects of exposures, bootstrap inference for
-    uncertainty estimation, and S3 summary and plot methods. For the
+    uncertainty estimation with label-aligned, warm-started replicates and
+    cluster-stability diagnostics, and S3 summary and plot methods. For the
     multi-omics integration framework, see Jia (2024)
     <https://journal.r-project.org/articles/RJ-2024-012/RJ-2024-012.pdf>.
     For the missing-data imputation mechanism, see Jia (2024)
@@ -34,17 +35,13 @@ Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 RoxygenNote: 7.3.3
 LazyData: true
-Suggests: testthat (>= 3.0.0), knitr, rmarkdown, plotly, mix, visdat
+Suggests: testthat (>= 3.0.0), knitr, rmarkdown, plotly, visdat, logistf,
+        V8, withr
 Config/testthat/edition: 3
 VignetteBuilder: knitr
-Imports: mclust, nnet, boot, jsonlite, networkD3, progress, stats,
-        utils, glasso, glmnet, ggplot2, grDevices
-URL: https://journal.r-project.org/articles/RJ-2024-012/RJ-2024-012.pdf,
+Imports: mclust, nnet, boot, jsonlite, networkD3, parallel, progress,
+        stats, utils, glasso, glmnet, ggplot2, grDevices
+URL: https://github.com/ContiLab-usc/LUCIDus3,
+    https://journal.r-project.org/articles/RJ-2024-012/RJ-2024-012.pdf,
     https://doi.org/10.1093/bioadv/vbae123
-NeedsCompilation: no
-Packaged: 2024-09-23 19:49:22 UTC; qiranjia19961112
-Author: Qiran Jia [aut, cre] (<https://orcid.org/0000-0002-0790-5967>),
-  Yinqi Zhao [aut] (<https://orcid.org/0000-0003-2413-732X>),
-  David Conti [ths] (<https://orcid.org/0000-0002-2941-7833>),
-  Jesse Goodrich [ctb] (<https://orcid.org/0000-0001-6615-0472>)
-Maintainer: Qiran Jia <qiranjia@usc.edu>
+BugReports: https://github.com/ContiLab-usc/LUCIDus3/issues

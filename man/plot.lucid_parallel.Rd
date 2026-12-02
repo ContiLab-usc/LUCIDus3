@@ -2,19 +2,39 @@
 % Please edit documentation in R/plot_lucid.R
 \name{plot.lucid_parallel}
 \alias{plot.lucid_parallel}
-\title{Sankey diagram for a parallel-integration LUCID model (not yet implemented)}
+\title{Visualize a parallel-integration LUCID model through a Sankey diagram}
 \usage{
 \method{plot}{lucid_parallel}(x, ...)
 }
 \arguments{
 \item{x}{A LUCID model fitted with \code{lucid_model = "parallel"}.}
 
-\item{...}{Accepted for consistency with \code{\link{plot.early_lucid}}'s
-appearance options, but unused.}
+\item{...}{Appearance options; see \code{\link{plot.early_lucid}}.
+\code{link_scale = "within_block"} is often necessary here: see that
+method's \code{link_scale} entry for why.}
 }
 \value{
-Does not return: always raises an error.
+An HTML widget created by \code{\link[networkD3]{sankeyNetwork}}.
 }
 \description{
-Sankey diagram for a parallel-integration LUCID model (not yet implemented)
+Draws the fitted model as a Sankey diagram, in the same visual language as
+\code{\link{plot.early_lucid}}: exposures flow into each omics layer's own
+latent clusters, those clusters flow on into that layer's omics features,
+and every layer's clusters flow into the shared outcome. Link width is the
+magnitude of the estimated association and link colour its sign.
+
+Because a parallel model has one latent variable per layer, cluster nodes
+are labelled with their layer -- the layer's own name when \code{Z} is a
+named list, otherwise \code{"Layer 1"}, \code{"Layer 2"}, ... -- and an
+omics feature name that occurs in more than one layer is prefixed with its
+layer so the two stay distinct nodes.
+}
+\examples{
+G <- sim_data$G[1:150, ]
+Z <- list(sim_data$Z[1:150, 1:5], sim_data$Z[1:150, 6:10])
+Y <- sim_data$Y_normal[1:150, , drop = FALSE]
+fit <- estimate_lucid(G = G, Z = Z, Y = Y, lucid_model = "parallel",
+                      family = "normal", K = c(2, 2), seed = 1008,
+                      max_itr = 20, max_tot.itr = 50)
+plot(fit)
 }

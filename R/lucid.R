@@ -7,7 +7,9 @@
 #' @param Z Omics data. If "early", an N by M matrix. If "parallel", a list,
 #' each element i is a matrix with N rows and P_i features. If "serial", a list,
 #' each element i is either a matrix with N rows and p_i features, or a list with
-#' two or more matrices with N rows.
+#' two or more matrices with N rows. Every omics block must hold at least 2
+#' features: LUCID clusters a multivariate omics profile, so a single-feature
+#' block has no structure to cluster on and is rejected.
 #' @param Y Outcome, a numeric vector. Categorical variable is not allowed. Binary
 #' outcome should be coded as 0 and 1.
 #' @param lucid_model Specifying LUCID model, "early" for early integration, "parallel" for lucid in parallel,
@@ -30,22 +32,28 @@
 #' exposure coefficients in the G-to-X model; \code{CoG} covariates are not
 #' penalized. If it is a vector, \code{lucid} will call \code{tune_lucid} to
 #' conduct model selection and variable selection. User can try penalties from 0
-#' to 1. Penalty tuning is supported for "early" and "parallel". For "serial",
-#' only scalar penalty inputs are supported.
+#' to 1. Penalty tuning is supported for all three integration strategies.
 #' @param Rho_Z_Mu A scalar or a vector. This parameter is the LASSO penalty to
 #' regularize cluster-specific means for omics data (Z). If it is a vector,
 #' \code{lucid} will call \code{tune_lucid} to conduct model selection and
 #' variable selection. User can try penalties from 1 to 100. Penalty tuning is
-#' supported for "early" and "parallel". For "serial", only scalar penalty
-#' inputs are supported.
+#' supported for all three integration strategies.
 #' @param Rho_Z_Cov A scalar or a vector. This parameter is the graphical LASSO
 #' penalty to estimate sparse cluster-specific variance-covariance matrices for omics
 #' data (Z). If it is a vector, \code{lucid} will call \code{tune_lucid} to conduct
 #' model selection and variable selection. User can try penalties from 0 to 1.
-#' Penalty tuning is supported for "early" and "parallel". For "serial", only
-#' scalar penalty inputs are supported.
+#' Penalty tuning is supported for all three integration strategies. For
+#' "serial" it tunes stage 1's exposure penalty and every stage's omics
+#' penalties; a later stage's "G" is the previous stage's cluster
+#' probabilities rather than an exposure, so \code{Rho_G} is forced to 0
+#' there.
 #' @param verbose_tune A flag to print details of tuning process.
-#' @param ... Other parameters passed to \code{estimate_lucid}
+#' @param ... Other parameters passed to \code{estimate_lucid}, including
+#' \code{outcome_penalty} (for \code{family = "binary"}, \code{"firth"}
+#' fits the outcome model with Firth's penalized logistic regression
+#' instead of plain \code{glm()} -- see \code{?estimate_lucid} for when
+#' that matters). Do not pass \code{verbose} here -- \code{verbose_tune}
+#' already controls verbosity during tuning.
 #'
 #' @return A fitted LUCID model of class \code{early_lucid},
 #' \code{lucid_parallel} or \code{lucid_serial} -- the candidate with the lowest
@@ -54,16 +62,50 @@
 #' \code{\link{estimate_lucid}}, with one addition:
 #'
 #' \describe{
-#'   \item{selection}{Present for "early" only, and only when a non-zero penalty
-#'     selected a strict subset of the input variables. Records what the tuned
-#'     penalties dropped, as \code{selectG} and \code{selectZ} (logical vectors
-#'     over the \emph{original} inputs), the corresponding \code{Gnames} and
-#'     \code{Znames}, and the tuned \code{Rho} that produced the selection.
-#'     Because \code{lucid} refits the selected model unpenalized on the retained
-#'     features, the model's own \code{select} component describes the refit
-#'     dimensions and indexes \code{res_Beta} and \code{res_Mu}; use
-#'     \code{selection} to see what was dropped from the original data.}
+#'   \item{selection}{Present for \strong{all three} integration strategies
+#'   (it was "early" only before 3.3.0), whenever a non-zero penalty was
+#'   requested. Records what the tuned penalties dropped, in the
+#'   \emph{original} feature space, so \code{FALSE} marks a dropped
+#'   feature: \code{selectG} (named over the input exposures),
+#'   \code{selectG_layer} (per layer, for "parallel"), \code{selectZ}
+#'   (a vector for "early", a list by layer for "parallel", a list by stage
+#'   for "serial"), the corresponding \code{Gnames}/\code{Znames}, the
+#'   tuned \code{Rho}, \code{degenerate_G}/\code{degenerate_Z} (with the
+#'   per-block \code{degenerate_Z_blocks}, which names \emph{which} layer or
+#'   stage was degenerate), \code{ceiling_G} (the largest \code{Rho_G} that
+#'   would have retained an exposure, when one was needed),
+#'   \code{TRUE} when nothing survived the penalty and the model was
+#'   therefore refit on everything (which also raises a warning).
+#'
+#'   \code{selection} is what \code{\link{get_selected_G}} and
+#'   \code{\link{get_selected_Z}} report. It is deliberately not the same
+#'   as the model's own \code{select}, which after the refit describes the
+#'   \emph{reduced} dimensions and is what \code{summary()} and the BIC
+#'   index \code{res_Beta}/\code{res_Mu} with.}
+#'   \item{Rho_fit}{The penalties the returned estimates were actually
+#'   produced under -- all zero after a selection refit -- as distinct from
+#'   \code{Rho}, which reports the penalties that were \emph{tuned}.
+#'   \code{\link{boot_lucid}} reads \code{Rho_fit} to decide whether a fit
+#'   is penalized.}
 #' }
+#'
+#' @section Variable selection:
+#' When any penalty is non-zero, \code{lucid} tunes over the grid, then refits
+#' the winning model \strong{unpenalized on the surviving features} and
+#' records what was dropped in \code{selection}. This applies to all three
+#' integration strategies: before 3.3.0 only "early" did it, so a penalized
+#' "parallel" or "serial" fit returned coefficients still shrunk towards zero.
+#' The refit carries the tuned fit's \code{init_omic.data.model},
+#' \code{init_impute}, \code{init_par}, \code{n_starts} and
+#' \code{outcome_penalty} forward, so it differs from the tuned candidate only
+#' in its penalty and its feature set.
+#'
+#' Two consequences worth knowing: \code{summary(fit)$BIC} is computed on the
+#' refit's reduced dimensions and so need not equal the BIC that selected it
+#' from the tuning table; and if no feature survives the penalty, the model is
+#' refit on all of them and a warning is raised -- \code{selection} then
+#' records \code{degenerate_G}/\code{degenerate_Z} rather than silently
+#' reporting that nothing was dropped.
 #'
 #' @export
 #'
@@ -95,6 +137,27 @@
 #'   family = "normal", seed = i,
 #'   max_itr = 30, max_tot.itr = 60
 #' )
+#'
+#' # Variable selection now works the same way for all three strategies:
+#' # tune over the penalty grid, refit unpenalized on the survivors, and
+#' # report what was dropped in the ORIGINAL feature space.  A penalty that
+#' # would leave a block with fewer than 2 features is reported as a degenerate
+#' # selection and refit on the whole block, so pick one that still selects.
+#' fit_parallel_sel <- lucid(
+#'   G = G, Z = Z, Y = Y, K = list(2, 2), lucid_model = "parallel",
+#'   family = "normal", Rho_Z_Mu = c(0, 6), seed = i,
+#'   max_itr = 30, max_tot.itr = 60
+#' )
+#' get_selected_Z(fit_parallel_sel)
+#' fit_parallel_sel$Rho      # the penalty that was tuned
+#' fit_parallel_sel$Rho_fit  # the penalty the estimates were produced under
+#'
+#' fit_serial_sel <- lucid(
+#'   G = G, Z = Z, Y = Y, K = list(2, 2), lucid_model = "serial",
+#'   family = "normal", Rho_Z_Mu = c(0, 6), seed = i,
+#'   max_itr = 30, max_tot.itr = 60
+#' )
+#' get_selected_Z(fit_serial_sel)
 #' }
 lucid <- function(G,
                   Z,
@@ -197,6 +260,20 @@ lucid <- function(G,
     }
   }
 
+  # Whether the GRID contains a positive penalty anywhere -- i.e. whether
+  # selection is being asked for at all.  These used to be computed inside the
+  # early branch only, which is why the parallel and serial branches never ran
+  # the select -> refit step.
+  flag_select_G <- max(Rho_G) > 0
+  flag_select_Z <- max(c(Rho_Z_Mu, Rho_Z_Cov)) > 0
+
+  # Check the omics data is estimable BEFORE tuning, so a structural data
+  # problem (a feature with no observed value anywhere) reports itself instead
+  # of surfacing as every grid candidate failing and being reported as
+  # "LUCID model fails to converge given current tuning parameters".
+  # Handles the matrix, list and nested-list shapes Z takes across strategies.
+  check_omics_estimable(Z, "Z")
+
   if (match.arg(lucid_model) == "early"){
   ########LUCID early########
   if(is.null(Z)) {
@@ -221,16 +298,6 @@ lucid <- function(G,
     stop("K should be integers greater than or equal to 2")
   }
 
-  flag_select_G <- FALSE
-  flag_select_Z <- FALSE
-  if(max(Rho_G) > 0) {
-    flag_select_G <- TRUE
-  }
-  if(max(c(Rho_Z_Mu, Rho_Z_Cov)) > 0) {
-    flag_select_Z <- TRUE
-  }
-
-
   # tune lucid model
   if(verbose_tune) {
     res_tune <- tune_lucid(G = G, Z = Z, Y = Y, CoG = CoG, CoY = CoY,
@@ -246,66 +313,33 @@ lucid <- function(G,
 
   best_model <- res_tune$best_model
 
-  # if variable selection is desirable, re-fit lucid model with selected variables
-  select_G <- best_model$select$selectG
-  if(flag_select_G) {
-    if(sum(select_G) == 0) {
-      if(verbose_tune) {
-        cat("No exposure variables is selected using the given penalty Rho_G, please try a smaller one \n \n")
-        cat("LUCID model will be fitted without variable selection on exposures (G) \n \n")
-      }
-      select_G <- rep(TRUE, length(select_G))
-    } else {
-      if(verbose_tune) {
-        cat(paste0(sum(select_G), "/", length(select_G)), "exposures are selected \n \n")
-      }
-    }
-  }
-
-  select_Z <- best_model$select$selectZ
-  if(flag_select_Z) {
-    if(sum(select_Z) == 0) {
-      if(verbose_tune) {
-        cat("No omics variables is selected using the given penalty Rho_Z_Mu and Rho_Z_Cov, please try smaller ones \n \n")
-        cat("LUCID model will be fitted without variable selection on omics data (Z) \n \n")
-      }
-      select_Z <- rep(TRUE, length(select_Z))
-    } else {
-      if(verbose_tune) {
-        cat(paste0(sum(select_Z), "/", length(select_Z)), "omics variables are selected \n \n")
-      }
-    }
-  }
-
+  # Selection -> unpenalized refit -> $selection record.  Shared with the
+  # parallel and serial branches via refit_on_selected(); see R/selection_refit.R
+  # for why the refit must be unpenalized and why $Rho_fit exists.
   if(flag_select_G | flag_select_Z) {
-    K_refit <- as.integer(best_model$K)
     Rho_tuned <- best_model$Rho
-    # D4: selection has already happened -- the refit is on the surviving
-    # features, so it must be UNPENALIZED.  Carrying the tuned Rho_G forward
-    # aborted the refit whenever fewer than two exposures survived, because
-    # Mstep_G() requires >= 2 exposures to run the lasso.  The tuned penalties
-    # are restored on the returned object for reporting.
-    # drop = FALSE keeps column names when a single feature is selected.
-    invisible(capture.output(best_model <- est_lucid(G = G[, select_G, drop = FALSE],
-                                                     Z = Z[, select_Z, drop = FALSE], Y = Y,
-                                                     CoG = CoG, CoY = CoY, family = family,
-                                                     K = K_refit,
-                                                     Rho_G = 0,
-                                                     Rho_Z_Mu = 0,
-                                                     Rho_Z_Cov = 0,
-                                                     ...)))
-    best_model$Rho <- Rho_tuned
-    # The refit is on the reduced feature set, so best_model$select must keep
-    # describing the REFIT dimensions (summary() and BIC index into res_Beta /
-    # res_Mu with it).  The selection made against the ORIGINAL input is
-    # reported separately so users can still see what was dropped.
-    best_model$selection <- list(
-      selectG = select_G,
-      selectZ = select_Z,
-      Gnames = Gnames,
-      Znames = Znames,
-      Rho = Rho_tuned
-    )
+    Rho_tuned_is_zero <- isTRUE(all.equal(unlist(unname(Rho_tuned)),
+                                          rep(0, length(unlist(Rho_tuned))))) &&
+      length(unlist(Rho_tuned)) > 0
+    all_selected <- all(.sel_mask(best_model$select$selectG, ncol(G))) &&
+      all(.sel_mask(best_model$select$selectZ, ncol(Z)))
+    if (Rho_tuned_is_zero && all_selected) {
+      # The BIC-winning candidate kept every feature AND was itself fit at
+      # Rho = 0, so the refit would reproduce it exactly.  Skip the duplicate
+      # EM run, but still record the (empty) selection for a uniform API.
+      best_model$selection <- build_selection_record(best_model, "early",
+                                                     Gnames, Znames, Rho_tuned)
+      best_model$Rho_fit <- list(Rho_G = 0, Rho_Z_Mu = 0, Rho_Z_Cov = 0)
+    } else {
+      best_model <- refit_on_selected(
+        model = best_model, lucid_model = "early",
+        G = G, Z = Z, Y = Y, CoG = CoG, CoY = CoY, family = family,
+        Gnames = Gnames, Znames = Znames, Rho_tuned = Rho_tuned,
+        verbose_tune = verbose_tune, dots = list(...)
+      )
+    }
+  } else {
+    best_model$Rho_fit <- best_model$Rho
   }
   
   if(verbose_tune){
@@ -342,6 +376,7 @@ lucid <- function(G,
       } else {
         Znames[[i]] <- colnames(Z[[i]])
       }}
+    names(Znames) <- if (is.null(names(Z))) paste0("Layer", seq_along(Z)) else names(Z)
 
     # tune lucid in parallel model
     if(verbose_tune) {
@@ -358,6 +393,24 @@ lucid <- function(G,
     }
 
     best_model <- res_tune$model_opt
+
+    # Same select -> unpenalized refit -> $selection contract as the early
+    # branch.  Before 3.3.0 this branch returned the penalized candidate
+    # directly, so a user reading coefficients off a penalized parallel fit was
+    # reading shrunken estimates with no record of what had been dropped.
+    if(flag_select_G | flag_select_Z) {
+      best_model <- refit_on_selected(
+        model = best_model, lucid_model = "parallel",
+        G = G, Z = Z, Y = Y, CoG = CoG, CoY = CoY, family = family,
+        Gnames = Gnames, Znames = Znames,
+        # The WINNING candidate's own penalties, not the whole input grid --
+        # $Rho must report the penalty that produced this selection.
+        Rho_tuned = best_model$Rho,
+        verbose_tune = verbose_tune, dots = list(...)
+      )
+    } else {
+      best_model$Rho_fit <- best_model$Rho
+    }
     if(verbose_tune){
       cat("The best LUCID in Parallel model among all the candidate models is extracted!  \n \n")
     }
@@ -369,14 +422,6 @@ lucid <- function(G,
       stop("For using lucid() for LUCID in serial, K should be a list!")
     } 
     
-    if (length(Rho_G) > 1 | length(Rho_Z_Mu) > 1 | length(Rho_Z_Cov) > 1){
-      stop("Tune LUCID in serial can't tune for regualrities for now!")
-    }
-
-    #NOTE: for now, even though we have regularity can be as the input for LUCID in serial, but (1) No regularity feature for LUCID in parallel,
-    #All Z are selected (2)For LUCID in Serial, if there are EARLY integration sub models, features will be selected
-    #but lucid() function won't refit the optimal model with the selected features for now you must do it manually!
-
     if(is.null(Z)) {
       stop("Input data 'Z' is missing")
     }
@@ -432,6 +477,24 @@ lucid <- function(G,
     }
 
     best_model <- res_tune$model_opt
+
+    # Same select -> unpenalized refit -> $selection contract as the other two
+    # branches.  Stage 1 owns the only real exposure selection (every later
+    # stage's "G" is the previous stage's cluster probabilities, where Rho_G is
+    # forced to 0); every stage owns a real omics selection.
+    if(flag_select_G | flag_select_Z) {
+      Znames_serial <- serial_Znames(Z)
+      best_model <- refit_on_selected(
+        model = best_model, lucid_model = "serial",
+        G = G, Z = Z, Y = Y, CoG = CoG, CoY = CoY, family = family,
+        Gnames = Gnames, Znames = Znames_serial,
+        # See the parallel branch: the winning candidate's own penalties.
+        Rho_tuned = best_model$Rho,
+        verbose_tune = verbose_tune, dots = list(...)
+      )
+    } else {
+      best_model$Rho_fit <- best_model$Rho
+    }
     if(verbose_tune){
       cat("The best LUCID in Serial model among all the candidate models is extracted!  \n \n")
     }

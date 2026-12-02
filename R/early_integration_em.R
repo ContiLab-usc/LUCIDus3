@@ -111,10 +111,12 @@ Estep_early <- function(beta,
 #' @param penalty LASSO penalty (\code{Rho_G}).
 #' @param dimG,dimCoG Number of exposure and covariate columns.
 #' @param K Number of clusters.
+#' @param decay Ridge (weight-decay) penalty for the unpenalized branch
+#'   (\code{Beta_ridge}); 0 gives the plain maximum-likelihood fit.
 #' @return A \code{K x (dimG + dimCoG + 1)} coefficient matrix, cluster 1
 #'   as reference.
 #' @noRd
-Mstep_G <- function(G, r, selectG, penalty, dimG, dimCoG, K) {
+Mstep_G <- function(G, r, selectG, penalty, dimG, dimCoG, K, decay = 0) {
   new.beta <- matrix(0, nrow = K, ncol = (dimG + dimCoG + 1))
   if(selectG){
     if(dimG < 2) {
@@ -138,7 +140,8 @@ Mstep_G <- function(G, r, selectG, penalty, dimG, dimCoG, K) {
     }
   }
   else{
-    beta.multilogit <- nnet::multinom(as.matrix(r) ~ as.matrix(G), trace = FALSE)
+    beta.multilogit <- nnet::multinom(as.matrix(r) ~ as.matrix(G), trace = FALSE,
+                                      decay = decay)
     new.beta[-1, ] <- coef(beta.multilogit)
   }
   return(new.beta)
@@ -168,8 +171,8 @@ Mstep_G <- function(G, r, selectG, penalty, dimG, dimCoG, K) {
 #' @noRd
 Mstep_Z <- function(Z, r, selectZ, penalty.mu, penalty.cov,
                     model.name, K, ind.na, mu) {
-  dz <- Z[ind.na != 3, ]
-  dr <- r[ind.na != 3, ]
+  dz <- Z[ind.na != 3, , drop = FALSE]
+  dr <- r[ind.na != 3, , drop = FALSE]
   Q <- ncol(Z)
   new_sigma <- array(0, dim = c(Q, Q, K))
   new_mu <- matrix(0, nrow = K, ncol = Q)

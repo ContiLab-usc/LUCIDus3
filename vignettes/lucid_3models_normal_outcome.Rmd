@@ -61,9 +61,25 @@ Model inputs used throughout:
 | `Rho_Z_Mu` | penalty on cluster-specific omics means | positive in screening fit, zero in inference refit |
 | `Rho_Z_Cov` | penalty on omics covariance matrices | positive in screening fit, zero in inference refit |
 | `max_itr`, `max_tot.itr`, `tol` | EM controls | modest values to balance speed/stability |
+| `init_omic.data.model` | `mclust` covariance geometry used to initialise the clusters | left at its `"auto"` default, except in 11.3 where a fixed geometry keeps a penalty sweep comparable |
 | `family` | outcome model family | `normal` for this tutorial |
 | `R` (in `boot_lucid()`) | number of bootstrap resamples | kept tiny (2-5) here for speed; use hundreds for a real analysis |
 | `seed` | reproducibility | fixed before each fit/bootstrap |
+
+**A note on `init_omic.data.model`, which changed in 3.3.0.** LUCID starts its
+EM from a Gaussian mixture fitted by `mclust`, and this argument names the
+covariance geometry that mixture uses. It used to default to the fixed
+`"EEV"`; it now defaults to `"auto"`, which picks the geometry by BIC
+**separately for each omics layer**, among those the layer's sample size and
+dimension can actually identify. That matters most as the number of features
+grows: `"EEV"` estimates a separate orientation per cluster, so at 50 features
+and K = 2 it needs 2,500 covariance parameters, more than a typical cohort can
+support, and the clustering degrades accordingly. You can still pass any
+`mclust` model name, a per-layer vector, or `NULL` (search every geometry
+unfiltered, which is much slower and returns the same answer). Passing
+`init_omic.data.model = "EEV"` reproduces the pre-3.3.0 behaviour exactly.
+Whatever you pass, the fitted object reports the geometry actually used in
+`fit$init_omic.data.model` -- never `"auto"`.
 
 ## 4) Setup and Source Package Code
 
@@ -230,6 +246,22 @@ These helpers implement a robust refit pipeline:
 1. Read feature-selection indicators from penalized fit.
 2. Build selected-only `G`/`Z` inputs.
 3. Refit with all penalties set to zero for bootstrap inference.
+
+> **As of 3.3.0 `lucid()` does all three steps itself, for all three
+> integration strategies.** Pass a penalty to `lucid()` and it tunes the grid,
+> refits the winner unpenalized on the surviving features, and records what was
+> dropped in `fit$selection` -- in the *original* feature space, so `FALSE`
+> marks a dropped feature. `fit$Rho` then reports the penalty that was *tuned*
+> and `fit$Rho_fit` the penalty the returned estimates were actually produced
+> under (zero). Before 3.3.0 only the early model did this, so a penalized
+> parallel or serial fit returned coefficients still shrunk towards zero, and
+> doing the refit by hand -- as this section does -- was the only way to get
+> usable point estimates.
+>
+> The helpers are kept because the sections below use them to show the
+> mechanics step by step, and because they still apply to `estimate_lucid()`
+> output, which is never refit. If you only want the result, call `lucid()`
+> with a penalty and read `fit$selection`.
 
 ```{r helper-functions}
 # get_selected_G()/get_selected_Z() (from the package itself) already return a
@@ -974,17 +1006,28 @@ stage. The imputed data for serial stage `i` is at `fit$submodel[[i]]$Z`.
 ```{r missing-serial-note}
 cat("early  fit$Z still has NAs? ", anyNA(early_fit_pen$Z), "\n")
 cat("serial fit$Z still has NAs? ", anyNA(serial_all_early_pen$Z[[1]]),
-    "  (imputed data lives on submodel[[i]]$Z)\n")
+    "  (as of 3.3.0 fit$Z is the FITTED omics for every strategy;\n",
+    "   a serial fit's per-stage blocks are also at submodel[[i]]$Z)\n")
 ```
 
 ### 11.2 Single-value imputation, and scoring it
 
 `safe_impute()` is the cruder alternative: fill each feature with one summary of
-its observed values. It is what LUCID uses to *initialize* before the EM
-algorithm takes over with model-based imputation, and it is exported so you can
-inspect that starting point. `check_imputation_quality()` scores any imputation
-by asking whether the filled values have shifted the centre or spread of the
-data relative to what was observed.
+its observed values. It is a **user-facing utility and is not part of LUCID's
+own fitting path** -- nothing in the package calls it. (Earlier versions of this
+vignette said it was what LUCID uses to initialize; that was wrong.)
+Initialization is controlled by `init_impute`, which is either `"lod"` (an
+internal limit-of-detection fill) or `"mix"` (via `mclust::imputeData`), and the
+EM loop then re-imputes under the fitted cluster model. Use `safe_impute()` to
+pre-fill omics data for another tool, or to build a mean-imputation comparator
+like the one below.
+
+`check_imputation_quality()` scores any imputation by asking whether the filled
+values have shifted the centre or spread of the data relative to what was
+observed. As of 3.3.0 a fit scores *its own* imputation automatically and
+attaches the result to `fit$missing_summary$imputation_quality` (per layer for a
+parallel fit), warning if the imputed values sit far from the observed ones --
+so you no longer have to run this check by hand to find out.
 
 ```{r safe-impute}
 Z_mean_filled <- safe_impute(Z_early_miss, method = "mean")
@@ -1414,10 +1457,10 @@ are not shrunk.
 
 ## 14) Visualizing the Model: Sankey Diagram
 
-`plot()` renders an early-integration fit as a Sankey diagram: exposures flow
-into the latent clusters, and the clusters flow on into the omics features and
-the outcome. Node colour encodes variable type, link width is the magnitude of
-the estimated effect, and link colour is its sign.
+`plot()` renders a fitted model as a Sankey diagram: exposures flow into the
+latent clusters, and the clusters flow on into the omics features and the
+outcome. Node colour encodes variable type, link width is the magnitude of the
+estimated effect, and link colour is its sign.
 
 ```{r sankey}
 plot(early_fit_refit)
@@ -1427,8 +1470,54 @@ Only features the model retained are drawn, so a penalized fit produces a
 correspondingly sparser diagram -- which makes this a quick visual check on
 whether selection did what you expected.
 
-`plot()` on a parallel or serial fit currently raises an error by design; those
-diagrams are not implemented yet. That is a known limitation, not a bug.
+**All three architectures have a Sankey method as of 3.3.0** (parallel and
+serial previously raised "still under development"). The topology differs with
+the architecture:
+
+* **parallel** draws exposures into *each layer's own* clusters, those clusters
+  into that layer's omics features, and every layer's clusters into the shared
+  outcome. Cluster nodes carry their layer's name;
+* **serial** follows the chain: exposures into stage 1's clusters, each stage's
+  clusters into the next stage's clusters -- those links are the transition
+  coefficients -- and the last stage's clusters into the outcome. **By default
+  its omics features are not drawn at all**, so the figure is the pathway
+  alone. That is deliberate: a Sankey derives a node's column from the longest
+  path into it, so drawing every feature put stage *s*'s omics in the same
+  column as stage *s+1*'s clusters and interleaved the chain with the omics.
+  Use `plot(fit, omics = "aggregate")` for one omics node per stage,
+  `"features"` for every feature, or `"per_stage"` for the old mixed-column
+  layout; and `plot_cluster_omic_profile()` for the per-feature view. Serial
+  figures also default to `link_scale = "within_block"` -- see
+  `?plot.lucid_serial`.
+
+```{r sankey-parallel-serial}
+plot(parallel_fit_refit)
+
+# Serial: the default is the chain alone, widths scaled within block.
+plot(serial_all_early_refit)
+
+# ... and the same fit with the omics arm aggregated back in.
+plot(serial_all_early_refit, omics = "aggregate")
+```
+
+A feature name that appears in more than one layer or stage is prefixed with
+its block, so the two stay separate nodes instead of merging into one and
+pooling their flows.
+
+**One caveat about link width, which matters for a figure you intend to
+publish.** Width is proportional to \(|\text{effect}|\), but a Sankey has only
+one width scale while LUCID's coefficient blocks do not share one:
+exposure-to-cluster links are multinomial log-odds, cluster-to-omics links are
+cluster means of standardised features, and a **serial** model's
+cluster-to-cluster transition coefficients are regressions on a posterior
+probability confined to \([0,1]\) -- which makes them an order of magnitude or
+two larger than everything else. Left raw, one transition link can be fifty
+times the width of every other link and crush them all to hairlines; `plot()`
+warns when that happens. `link_scale = "within_block"` divides each block by
+its own maximum, so widths are comparable *within* a block -- which exposure
+drives cluster assignment most, which feature separates the clusters most --
+but no longer across blocks. For the early and parallel models the blocks are
+usually close enough that the default `"raw"` reads fine.
 
 ## 15) Cluster Omics Profiles
 

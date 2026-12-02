@@ -426,3 +426,158 @@ expect_ascends <- function(fit, info = NULL, istep_slack = 0.5) {
 }
 
 `%||%` <- function(a, b) if (!is.null(a)) a else b
+
+# Every (fitted omics, responsibility, mu) triple in a model, flattened, so one
+# check covers a layer of a parallel fit and a stage of a serial one alike.
+# Used by the cluster-labelling tests and the single-feature-layer tests.
+lab_mu_blocks <- function(fit) {
+  if (inherits(fit, "lucid_serial")) {
+    return(unlist(lapply(fit$submodel, lab_mu_blocks), recursive = FALSE))
+  }
+  if (inherits(fit, "lucid_parallel")) {
+    return(lapply(seq_along(fit$res_Mu), function(i)
+      list(Z = fit$Z[[i]], r = fit$inclusion.p[[i]], mu = fit$res_Mu[[i]])))
+  }
+  list(list(Z = fit$Z, r = fit$inclusion.p, mu = fit$res_Mu))
+}
+
+# ---------------------------------------------------------------------------
+# Oracles for the PENALIZED estimators, Eqs 14-16.  Unlike Eqs 3/4/6/17, which
+# have closed forms that can simply be recomputed, two of these three are
+# solved by external optimizers (glmnet, glasso).  The oracle for those is the
+# optimality condition the equation asserts -- which is independent of the
+# algorithm that found the solution, and is what "this is the penalized
+# maximizer" actually means.
+# ---------------------------------------------------------------------------
+
+# Eq 14: KKT residuals for the multinomial LASSO on the G -> X model.
+#
+# glmnet minimizes -(1/n) loglik + lambda * sum_j pf_j * |beta_jk|, on a
+# STANDARDIZED x (centred, scaled by the 1/n sd) with coefficients returned on
+# the original scale.  At the optimum, for each predictor j and class k:
+#   beta_jk != 0  =>  |grad_jk| = lambda * pf_j   and  sign(grad_jk) = -sign(beta_jk)
+#   beta_jk == 0  =>  |grad_jk| <= lambda * pf_j
+# where grad = -(1/n) * xs' (y - P).  Returns the pieces so a test can assert
+# each separately and report which one failed.
+#
+# @param x Exposure design matrix (original scale).
+# @param y Responsibility matrix; rows sum to 1, so observation weights are 1.
+# @param beta P x K coefficients on the ORIGINAL x scale.
+# @param a0 Per-class intercepts.
+# @param lambda The penalty handed to glmnet.
+# @param pf Per-predictor penalty factors.
+o_lasso_kkt <- function(x, y, beta, a0, lambda, pf = rep(1, ncol(x))) {
+  x <- as.matrix(x); y <- as.matrix(y)
+  n <- nrow(x)
+  mx <- colMeans(x)
+  sx <- sqrt(colMeans(sweep(x, 2, mx)^2))          # glmnet's 1/n sd
+  sx[sx == 0] <- 1
+  xs <- sweep(sweep(x, 2, mx), 2, sx, "/")
+  bs <- beta * sx                                   # onto the standardized scale
+  eta <- sweep(xs %*% bs, 2, a0, "+")
+  P <- exp(eta - apply(eta, 1, max))                # softmax, shifted for stability
+  P <- P / rowSums(P)
+  grad <- -(t(xs) %*% (y - P)) / n
+  bound <- matrix(lambda * pf, nrow = nrow(grad), ncol = ncol(grad))
+  nz <- abs(bs) > 1e-8
+  # An UNPENALIZED coefficient (pf = 0, which is how CoG covariates enter) has
+  # a different condition: its gradient must vanish outright, and the sign
+  # condition does not apply, since sign(0) carries no information.  Lumping
+  # those entries in with the penalized ones makes the sign check fail on
+  # gradient noise.
+  pen <- bound > 0
+  list(
+    grad = grad,
+    nonzero = nz,
+    # |grad| equals the bound on the penalized active set ...
+    stationarity = if (any(nz & pen)) max(abs(abs(grad[nz & pen]) - bound[nz & pen])) else 0,
+    # ... stays under it off the active set ...
+    slack = if (any(!nz & pen)) max(abs(grad[!nz & pen]) - bound[!nz & pen]) else -Inf,
+    sign_ok = if (any(nz & pen)) {
+      all(sign(grad[nz & pen]) == -sign(bs[nz & pen]))
+    } else {
+      TRUE
+    },
+    # ... and vanishes where nothing is penalized at all
+    unpenalized_grad = if (any(!pen)) max(abs(grad[!pen])) else 0,
+    # Size of the set the stationarity/sign checks are computed over.  With an
+    # empty active set those statistics are vacuously 0/TRUE, so a caller that
+    # relies on them has to assert this is positive -- otherwise the oracle
+    # cannot fail, which a mutation test caught it doing.
+    n_active = sum(nz & pen)
+  )
+}
+
+
+# Eq 15: the L1-penalized cluster mean, derived from the objective rather than
+# from the implementation (an oracle copied off the code proves nothing).
+#
+#   minimize_mu  0.5 * sum_i r_ij (z_i - mu)' W (z_i - mu) + rho * ||mu||_1
+#
+# ONE Jacobi sweep from the incoming `mu`: every coordinate is updated against
+# the OLD mu, not against partially-updated neighbours.  That is what the
+# implementation does and what the EM relies on (see warn_loglik_dip(): the
+# mu-update is a single coordinate sweep, so it is an approximate maximizer and
+# a bounded log-likelihood dip is expected rather than a fault).  A stationarity
+# check is therefore the WRONG oracle here -- it fails by design, even at
+# rho = 0.
+#
+# With R = sum_i r_ij and m the responsibility-weighted mean,
+#   c_x = R * ( [W m]_x - sum_{y != x} W_xy mu_y )
+#   mu_x = 0                       if |c_x| <= rho
+#        = (c_x -/+ rho)/(R W_xx)  otherwise, taking the branch whose sign is
+#                                  consistent with the threshold
+o_est_mu <- function(rho, z, r, mu, W, j = 1) {
+  z <- as.matrix(z); r <- as.matrix(r); W <- as.matrix(W)
+  R <- sum(r[, j])
+  m <- colSums(r[, j] * z) / R
+  Q <- ncol(z)
+  vapply(seq_len(Q), function(x) {
+    c_x <- R * (sum(W[x, ] * m) - sum(W[x, -x] * mu[-x]))
+    if (abs(c_x) <= rho) return(0)
+    cand <- c(c_x + rho, c_x - rho) / (R * W[x, x])
+    if (cand[1] < 0) cand[1] else cand[2]
+  }, numeric(1))
+}
+
+# The same threshold statistic on its own, so a test can assert the
+# zero/non-zero pattern is exactly {|c_x| <= rho}.
+o_est_mu_threshold <- function(z, r, mu, W, j = 1) {
+  z <- as.matrix(z); r <- as.matrix(r); W <- as.matrix(W)
+  R <- sum(r[, j])
+  m <- colSums(r[, j] * z) / R
+  vapply(seq_len(ncol(z)), function(x) {
+    R * (sum(W[x, ] * m) - sum(W[x, -x] * mu[-x]))
+  }, numeric(1))
+}
+
+
+# Eq 16: KKT conditions for the graphical lasso.
+#
+# glasso solves  max_Theta  log det Theta - tr(S Theta) - rho * ||Theta||_1,
+# returning the covariance W = Theta^{-1} and the precision Theta.  Stationarity
+# gives, off the diagonal:
+#   Theta_ij != 0  =>  W_ij - S_ij = rho * sign(Theta_ij)
+#   Theta_ij == 0  =>  |W_ij - S_ij| <= rho
+# Note the sign is POSITIVE here; the negated form does not hold.
+o_glasso_kkt <- function(S, rho, W, Theta) {
+  S <- as.matrix(S); W <- as.matrix(W); Theta <- as.matrix(Theta)
+  Q <- ncol(S)
+  off <- row(W) != col(W)
+  nz <- abs(Theta) > 1e-8
+  D <- W - S
+  list(
+    inverse = max(abs(W %*% Theta - diag(Q))),
+    bound = if (any(off)) max(abs(D[off])) else 0,
+    # equality on the active set, off the diagonal
+    equality = if (any(off & nz)) max(abs(abs(D[off & nz]) - rho)) else 0,
+    sign_ok = if (any(off & nz)) all(sign(D[off & nz]) == sign(Theta[off & nz])) else TRUE,
+    symmetric = max(abs(W - t(W))),
+    min_eigen = min(eigen(W, symmetric = TRUE, only.values = TRUE)$values),
+    # As in o_lasso_kkt(): `equality` and `sign_ok` are vacuous when no
+    # off-diagonal precision entry survives, so callers must assert this is
+    # positive.  Passing S off as W with Theta = I scored a perfect `equality`
+    # before this was reported.
+    n_active = sum(off & nz)
+  )
+}

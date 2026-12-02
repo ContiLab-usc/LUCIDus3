@@ -19,11 +19,13 @@ knitr::opts_chunk$set(
 [![](https://raw.githubusercontent.com/USCbiostats/badges/master/tommy-image-badge.svg)](https://image.usc.edu)
 <!-- badges: end -->
 
-This repository contains the source code for LUCIDus Version 3.2.0. The **LUCIDus** package implements the statistical method LUCID originally proposed in the research paper [A Latent Unknown Clustering Integrating
+This repository contains the source code for LUCIDus Version 3.3.1. The **LUCIDus** package implements the statistical method LUCID originally proposed in the research paper [A Latent Unknown Clustering Integrating
 Multi-Omics Data (LUCID) with Phenotypic Traits](https://doi.org/10.1093/bioinformatics/btz667)
-(*Bioinformatics*, 2020). The original LUCID conducts integrated clustering by using multi-view data, including genetic or environmental exposures, single-layer omics data, and  with/without outcome. **LUCIDus** features variable selection, incorporating missingness in omics data, visualization of the LUCID model via Sankey diagram, bootstrap inference, and functions for tuning model parameters. The missing data imputation mechanism was introduced in [An extension of latent unknown clustering integrating multi-omics data (LUCID) incorporating incomplete omics data ](https://doi.org/10.1093/bioadv/vbae123)(*Bioinformatics Advances*,2024). We then extended the single-omic LUCID model to multi-omics in this research paper [LUCIDus: An R Package For Implementing Latent Unknown Clustering By Integrating Multi-omics Data (LUCID) With Phenotypic Traits ](https://journal.r-project.org/articles/RJ-2024-012/)(*R Journal*,2024).
+(*Bioinformatics*, 2020). The original LUCID conducts integrated clustering by using multi-view data, including genetic or environmental exposures, single-layer omics data, and  with/without outcome. **LUCIDus** features variable selection, incorporating missingness in omics data, visualization of the LUCID model via Sankey diagram, bootstrap inference, and functions for tuning model parameters. Since version 3.3.0, **all five of those features work for all three integration strategies** -- early, parallel and serial -- for both a continuous and a binary outcome. (Earlier versions, including the one described in the *R Journal* paper, restricted variable selection, bootstrap confidence intervals and Sankey plotting to early integration.) The missing data imputation mechanism was introduced in [An extension of latent unknown clustering integrating multi-omics data (LUCID) incorporating incomplete omics data ](https://doi.org/10.1093/bioadv/vbae123)(*Bioinformatics Advances*,2024). We then extended the single-omic LUCID model to multi-omics in this research paper [LUCIDus: An R Package For Implementing Latent Unknown Clustering By Integrating Multi-omics Data (LUCID) With Phenotypic Traits ](https://journal.r-project.org/articles/RJ-2024-012/)(*R Journal*,2024).
 
  **LUCID version 3**, a major update and enhancement from the original release, implements different integration strategies for multi-omics data with multiple layers, including LUCID early integration (early integration), LUCID in parallel (intermediate integration), and LUCID in serial (late integration). The following DAG illustrates the three different LUCID models for three integration strategies.
+
+One API note worth knowing up front: `estimate_lucid()` accepts the per-layer cluster counts as a plain vector, `K = c(2, 2, 2)`, while `lucid()` requires a list, `K = list(2, 2, 2)`, and errors otherwise ("For using lucid() for LUCID in parallel, K should be a list!"). The examples below use whichever form the function they call expects.
 
 <p align="center">
   <img src="./figure/fig1-1.png" width="600">
@@ -36,7 +38,7 @@ Lab](https://contilab.usc.edu/about/) to learn more.
 
 ## Installation
 
-You can install the development version of LUCIDus 3.2.0 from R CRAN with:
+You can install LUCIDus from CRAN with:
 
 ``` r
 install.packages("LUCIDus")
@@ -44,11 +46,53 @@ install.packages("LUCIDus")
 
 
 ## Workflow
-The following figure illustrates the workflow of LUCIDus 3.2.0.
+The following figure illustrates the workflow of LUCIDus 3.3.1.
 <p align="center">
   <img src="./figure/fig2-1.png" width="600">
 </p>
 
+
+## What's new in 3.3.1
+
+3.3.1 merges the 3.3.0 correctness and parity release with fixes for
+**serial LUCID fitted without the outcome** (`useY = FALSE`) and its bootstrap:
+
+- **Unattenuated outcome effects for `useY = FALSE`.**
+  `outcome_method = "auto"` (the default) regresses Y on the posterior
+  cluster probabilities when the clusters are estimated without Y. The
+  3.2.0-3.3.0 weighted estimator shrank the effect towards zero.
+- **Labels that do not depend on the outcome.** Every model or stage fitted
+  without Y is ordered by cluster size, with cluster 1, the reference, the
+  largest. Fitting the same serial model to several outcomes gives identical
+  clusters and labels. `predict_lucid()` also no longer uses Y for such a
+  model.
+- **Stable, honest bootstrap intervals.** `boot_lucid()` warm-starts each
+  replicate from the fitted model (`boot_init = "reference"`), aligns labels
+  by posterior overlap, and reports cluster stability per stage and layer
+  (adjusted Rand index, size spread, mode switches). It also accepts fixed
+  resamples (`boot_indices`) and runs on several cores with results that do
+  not depend on the core count. `boot_lucid_table()` returns a tidy table of
+  estimates, percentile CIs and sign agreement.
+- **Separation.** `Beta_ridge` keeps the exposure-to-cluster and
+  stage-to-stage coefficients finite when a cluster is almost perfectly
+  predicted, and fits flag suspected separation.
+
+A recommended serial workflow:
+
+```r
+fit <- estimate_lucid(lucid_model = "serial", G = G, Z = Z, Y = Y, K = K,
+                      CoG = Cov, CoY = Cov, family = "normal", useY = FALSE,
+                      Beta_ridge = 0.05, n_starts = 5)
+set.seed(1)
+idx <- replicate(200, sample(nrow(G), replace = TRUE), simplify = FALSE)
+bt  <- boot_lucid(G = G, Z = Z, Y = Y, CoG = Cov, CoY = Cov, model = fit,
+                  boot_indices = idx, boot_init = "reference",
+                  boot_n_starts = 4, ncores = 4)
+bt$stability$units        # cluster stability per stage x layer
+boot_lucid_table(bt, fit) # estimates, CIs, sign agreement
+```
+
+See `NEWS.md` for the full list, including the changes in default behaviour.
 
 ## Usage
 
@@ -226,12 +270,19 @@ directly in a browser without installing the package:
 
 - [`lucid_3models_normal_outcome`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucid_3models_normal_outcome.html) --
   a full early/parallel/serial walkthrough, including feature selection and
-  bootstrap inference, for a **continuous** outcome.
+  bootstrap inference **for each of the three strategies**, for a
+  **continuous** outcome.
 - [`lucid_3models_binary_outcome`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucid_3models_binary_outcome.html) --
   the same walkthrough for a **binary** outcome.
 - [`lucidus_full_functionality_guide`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucidus_full_functionality_guide.html) --
   a breadth-first tour of every exported function.
-- `NEWS.md` -- what changed in the current release.
+- [`UPDATE-3.3.0`](docs/UPDATE-3.3.0.md) -- a written review of the 3.3.0
+  correctness pass: every defect found and how it was fixed, and an assessment of
+  missing data, variable selection, bootstrap, `summary()` and plotting against
+  the two reference papers -- including which parts are faithful to published
+  method, which are this package's own extensions for parallel and serial, and
+  where the evidence is thinner.
+- `NEWS.md` -- what changed in each release (3.3.1 at the top).
 
 ## Citation
 

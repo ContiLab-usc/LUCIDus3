@@ -164,3 +164,219 @@ test_that("Eqs 19/20: bootstrap CIs match hand-computed intervals", {
                  unname(hand$percentile), tolerance = 1e-6)
   }
 })
+
+# ---------------------------------------------------------------------------
+# Eqs 14-16: the PENALIZED estimators.  Until 3.3.0 these were checked only
+# through their consequences (selection is monotone in the penalty, a
+# degenerate selection is recorded) and never against the optimality
+# conditions the equations assert.  Two of the three are solved by external
+# optimizers, so the oracle is the condition rather than a recomputation --
+# see the o_* definitions in helper-oracle.R.
+# ---------------------------------------------------------------------------
+
+test_that("Eq 14: the G -> X lasso solution satisfies the multinomial KKT conditions", {
+  set.seed(11)
+  n <- 300; P <- 6
+  G <- matrix(stats::rnorm(n * P), n, P)
+  pr <- 1 / (1 + exp(-(G %*% c(1.2, -0.9, 0, 0, 0.5, 0))))
+  r <- cbind(pr, 1 - pr)
+  for (lam in c(0.01, 0.03, 0.08)) {
+    # through the package's own M-step, not a bare glmnet() call
+    b <- Mstep_G(G, r, selectG = TRUE, penalty = lam, dimG = P, dimCoG = 0L, K = 2L)
+    a0 <- b[, 1]
+    beta <- t(b[, -1, drop = FALSE])                     # P x K, original scale
+    k <- o_lasso_kkt(G, r, beta, a0, lam)
+    info <- paste("lambda =", lam)
+    # without this the next three assertions are vacuous
+    expect_gt(k$n_active, 0L)
+    # glmnet's own convergence slack is the floor here; measured ~3e-4
+    expect_lt(k$stationarity, 1e-3)
+    expect_lt(k$slack, 1e-3)
+    expect_true(k$sign_ok, info = info)
+  }
+})
+
+test_that("Eq 14: penalty.factor = 0 keeps CoG covariates out of the penalty", {
+  set.seed(12)
+  n <- 300; P <- 4; nC <- 2
+  G <- matrix(stats::rnorm(n * P), n, P)
+  CoG <- matrix(stats::rnorm(n * nC), n, nC)
+  pr <- 1 / (1 + exp(-(G %*% c(1, -1, 0, 0) + CoG %*% c(0.8, -0.8))))
+  r <- cbind(pr, 1 - pr)
+  X <- cbind(G, CoG)
+  # a penalty heavy enough to zero every penalized exposure
+  b <- Mstep_G(X, r, selectG = TRUE, penalty = 5, dimG = P, dimCoG = nC, K = 2L)
+  beta <- t(b[, -1, drop = FALSE])
+  expect_true(all(abs(beta[seq_len(P), ]) < 1e-8))        # exposures gone
+  expect_false(all(abs(beta[P + seq_len(nC), ]) < 1e-8))  # covariates retained
+  # the KKT condition on an unpenalized column is that its gradient vanishes,
+  # not that |grad| hits a bound
+  k <- o_lasso_kkt(X, r, beta, b[, 1], 5, pf = c(rep(1, P), rep(0, nC)))
+  expect_lt(k$unpenalized_grad, 1e-3)
+  expect_true(k$sign_ok)
+})
+
+test_that("Eq 15: the penalized mean matches an independent derivation of the sweep", {
+  set.seed(4)
+  n <- 250; Q <- 4
+  z <- matrix(stats::rnorm(n * Q), n, Q); z[, 2] <- z[, 2] + 2
+  r <- cbind(stats::runif(n)); r <- cbind(r, 1 - r)
+  mu_k <- colMeans(z)
+  S <- crossprod(t(t(z) - mu_k) * sqrt(r[, 1])) / sum(r[, 1])
+  W <- safe_solve(check_and_stabilize_sigma(S))
+
+  n_nz <- integer(0)
+  for (rho in c(0, 1, 5, 20, 100, 500)) {
+    impl <- est_mu(j = 1, rho = rho, z = z, r = r, mu = mu_k, wi = W)
+    expect_equal(impl, o_est_mu(rho, z, r, mu_k, W), tolerance = 1e-10,
+                 info = paste("rho =", rho))
+    # the zero pattern is exactly the soft-threshold set
+    cx <- o_est_mu_threshold(z, r, mu_k, W)
+    expect_equal(abs(impl) < 1e-12, abs(cx) <= rho, info = paste("rho =", rho))
+    n_nz <- c(n_nz, sum(abs(impl) > 1e-12))
+  }
+  # heavier shrinkage can never retain MORE coordinates
+  expect_true(all(diff(n_nz) <= 0L),
+              info = paste("nonzero counts:", paste(n_nz, collapse = ",")))
+  expect_equal(n_nz[length(n_nz)], 0L)     # rho = 500 zeroes everything
+})
+
+test_that("Eq 16: the glasso covariance satisfies the graphical-lasso KKT conditions", {
+  set.seed(4)
+  n <- 250; Q <- 4
+  z <- matrix(stats::rnorm(n * Q), n, Q)
+  r <- cbind(stats::runif(n)); r <- cbind(r, 1 - r)
+  mu_k <- colMeans(z)
+  S <- crossprod(t(t(z) - mu_k) * sqrt(r[, 1])) / sum(r[, 1])
+  any_active <- FALSE
+  for (rho in c(0.02, 0.08, 0.2)) {
+    gl <- glasso::glasso(S, rho)
+    k <- o_glasso_kkt(S, rho, gl$w, gl$wi)
+    info <- paste("rho =", rho)
+    expect_lt(k$inverse, 1e-6)                  # W is really Theta^{-1}
+    expect_lte(k$bound, rho + 1e-8)              # |W - S| <= rho off-diagonal
+    expect_lt(k$symmetric, 1e-10)
+    expect_gt(k$min_eigen, 0)                    # positive definite
+    # A heavy enough penalty zeroes every off-diagonal precision entry, which
+    # leaves no active set for the equality/sign conditions to be about -- so
+    # they are only meaningful, and only checked, where one survives.
+    if (k$n_active > 0L) {
+      any_active <- TRUE
+      expect_lt(k$equality, 1e-6)                # equality where Theta != 0
+      expect_true(k$sign_ok, info = info)
+    }
+  }
+  # ... and the sweep has to exercise that branch at least once, or this test
+  # would only ever be checking the bound
+  expect_true(any_active)
+})
+
+test_that("Eq 16: the covariance the M-step actually uses is the glasso solution", {
+  # penalized_cluster_block() is shared by the early and parallel M-steps, so
+  # this covers both; it is also where the penalty.cov <= 0 short-circuit lives.
+  set.seed(7)
+  n <- 200; Q <- 3
+  z <- matrix(stats::rnorm(n * Q), n, Q)
+  r <- cbind(stats::runif(n)); r <- cbind(r, 1 - r)
+  mu_k <- colMeans(z)
+  S <- crossprod(t(t(z) - mu_k) * sqrt(r[, 1])) / sum(r[, 1])
+
+  rho_cov <- 0.1
+  blk <- penalized_cluster_block(z = z, r = r, k = 1, mu_k = mu_k,
+                                 penalty.mu = 0, penalty.cov = rho_cov)
+  ref <- glasso::glasso(S, rho_cov)
+  expect_equal(blk$sigma, ref$w, tolerance = 1e-8)
+  k <- o_glasso_kkt(S, rho_cov, blk$sigma, ref$wi)
+  expect_gt(k$n_active, 0L)
+  expect_lt(k$equality, 1e-6)
+  expect_true(k$sign_ok)
+
+  # penalty.cov <= 0 takes the documented closed form: the empirical
+  # covariance about the current mean, with no glasso() call and so no rank
+  # warning (which used to fire once per cluster per layer per iteration)
+  expect_silent(
+    blk0 <- penalized_cluster_block(z = z, r = r, k = 1, mu_k = mu_k,
+                                    penalty.mu = 0, penalty.cov = 0))
+  expect_equal(blk0$sigma, S, tolerance = 1e-10)
+})
+
+# ---------------------------------------------------------------------------
+# The BIC counting contract.  All three of these are documented (see
+# tune_lucid()'s "Parameter counting and BIC caveats" section and
+# summary_lucid), but nothing asserted them, so a future change could move
+# every published BIC silently.  They are deliberate choices, not oversights,
+# and these tests are what hold them in place.
+# ---------------------------------------------------------------------------
+
+test_that("the covariance df is the unconstrained count, whatever geometry was fitted", {
+  # K * M(M+1)/2 regardless of init_omic.data.model.  Charging the geometry's
+  # own (smaller) count is opt-in, because correcting it moves every printed
+  # BIC and therefore any previously reported tuning result.
+  withr::local_options(LUCIDus.geometry_df = FALSE)
+  for (mn in c("EEV", "VVV", "EII")) {
+    expect_equal(covariance_npars(5L, 2L, model_name = mn),
+                 2L * 5L * 6L / 2L, info = mn)
+  }
+
+  withr::local_options(LUCIDus.geometry_df = TRUE)
+  # with the option on it is mclust's own count for that geometry, which for
+  # EII is dramatically smaller than the unstructured 30
+  expect_equal(covariance_npars(5L, 2L, model_name = "EII"),
+               mclust::nVarParams("EII", d = 5, G = 2))
+  expect_lt(covariance_npars(5L, 2L, model_name = "EII"), 30)
+  expect_equal(covariance_npars(5L, 2L, model_name = "VVV"),
+               mclust::nVarParams("VVV", d = 5, G = 2))
+
+  # a penalized fit estimates an unstructured/glasso covariance, so it keeps
+  # the full count even when the option is on
+  expect_equal(covariance_npars(5L, 2L, model_name = "EII", penalized = TRUE),
+               2L * 5L * 6L / 2L)
+  # and an unknown/absent geometry falls back rather than erroring
+  expect_equal(covariance_npars(5L, 2L, model_name = NULL), 30)
+  expect_equal(covariance_npars(5L, 2L, model_name = "not-a-model"), 30)
+})
+
+test_that("Eq 18 credits deselected variables only, never covariance sparsity", {
+  # Eq 18 defines the penalized BIC as D - D_G - D_Z: the credit is per
+  # DESELECTED VARIABLE.  Rho_Z_Cov zeroes entries of the PRECISION matrix, and
+  # those earn no credit -- which is the paper's definition, not an omission.
+  # Crediting them would be an extension beyond Eq 18 and would change which
+  # candidate tuning selects, so it is pinned here.
+  d <- sim_lucid("early", N = 300, K = 2, M = 4, family = "normal", seed = 31)
+  npars <- function(rho_cov) {
+    f <- suppressWarnings(suppressMessages(
+      lucid(G = d$G, Z = d$Z, Y = d$Y, lucid_model = "early", family = "normal",
+            K = 2, Rho_Z_Cov = rho_cov, seed = 5, max_itr = 25,
+            max_tot.itr = 50)))
+    summary(f, auto_print = FALSE)$model_fit$n_parameters
+  }
+  # the sweep straddles the penalty at which glasso goes from a dense to a
+  # fully sparse precision matrix (between 0.4 and 0.8 on this data), so the
+  # invariance below is a real claim and not a comparison of penalties that
+  # happen to do nothing
+  counts <- vapply(c(0, 0.4, 0.8, 3), npars, numeric(1))
+  expect_true(all(counts == counts[1]),
+              info = paste("counts:", paste(counts, collapse = ",")))
+
+  # The premise, established directly rather than inferred from the fit: the
+  # graphical lasso really does zero precision entries at these penalties, so
+  # there IS sparsity on offer that the parameter count declines to credit.
+  # (It cannot be read back off the fitted object, which stores glasso's
+  # COVARIANCE -- dense by construction, and re-inverting it does not recover
+  # the exact zeros.)
+  S <- stats::cov(d$Z)
+  # on this data (diagonal ~1.5-1.8) the threshold sits between 0.4 and 0.8;
+  # at 0.8 all 12 off-diagonal entries are zero
+  expect_equal(sum(glasso::glasso(S, 0.4)$wi[row(S) != col(S)] == 0), 0L)
+  zeroed <- vapply(c(0.8, 1.5, 3), function(rho) {
+    Theta <- glasso::glasso(S, rho)$wi
+    off <- row(Theta) != col(Theta)
+    sum(Theta[off] == 0)
+  }, numeric(1))
+  expect_true(all(zeroed > 0),
+              info = paste("zeroed off-diagonals:", paste(zeroed, collapse = ",")))
+  # and the count formula has no term that could have credited them
+  expect_equal(covariance_npars(ncol(d$Z), 2L, model_name = NULL,
+                                penalized = TRUE),
+               2L * ncol(d$Z) * (ncol(d$Z) + 1L) / 2L)
+})

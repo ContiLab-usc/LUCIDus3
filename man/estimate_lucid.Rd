@@ -12,7 +12,7 @@ estimate_lucid(
   CoG = NULL,
   CoY = NULL,
   K,
-  init_omic.data.model = "EEV",
+  init_omic.data.model = "auto",
   useY = TRUE,
   tol = 0.001,
   max_itr = 1000,
@@ -25,7 +25,11 @@ estimate_lucid(
   init_impute = c("lod", "mix"),
   init_par = c("mclust", "random"),
   verbose = FALSE,
-  n_starts = 1L
+  n_starts = 1L,
+  outcome_penalty = c("none", "firth"),
+  Beta_ridge = 0,
+  outcome_method = c("auto", "pip", "weighted"),
+  init_model = NULL
 )
 }
 \arguments{
@@ -35,7 +39,8 @@ estimate_lucid(
 \item{G}{an N by P matrix representing exposures}
 
 \item{Z}{Omics data, if "early", an N by M matrix; If "parallel", a list, each element i is a matrix with N rows and P_i features;
-If "serial", a list, each element i is a matrix with N rows and p_i features or a list with two or more matrices with N rows and a certain number of features}
+If "serial", a list, each element i is a matrix with N rows and p_i features or a list with two or more matrices with N rows and a certain number of features.
+Every omics block must hold at least 2 features: LUCID clusters a multivariate omics profile, so a single-feature block has no structure to cluster on and is rejected.}
 
 \item{Y}{a length N vector}
 
@@ -46,8 +51,26 @@ If "serial", a list, each element i is a matrix with N rows and p_i features or 
 \item{K}{Number of latent clusters. If "early", an integer greater or equal to 2; If "parallel", an integer vector, same length as Z, with each element being an integer greater or equal to 2;
 If "serial", a list, each element is either an integer like that for "early" or an list of integers like that for "parallel", same length as Z}
 
-\item{init_omic.data.model}{a vector of strings specifies the geometric model of omics
-data. If NULL, See more in ?mclust::mclustModelNames}
+\item{init_omic.data.model}{The \code{mclust} geometric model used to
+initialize the omics covariances. One of:
+\itemize{
+\item \code{"auto"} (the default) -- choose by BIC, per omics layer,
+among the geometries that layer's sample size and dimension can
+identify. This is both more robust and cheaper than \code{NULL}: the
+geometries it skips are unidentifiable at that dimension and are also
+the most expensive to fit.
+\item a single model name, e.g. \code{"VVV"} or \code{"EEV"}, applied to
+every layer. \code{"EEV"} was the default before automatic selection
+was introduced, and still reproduces that behaviour exactly.
+\item a vector of model names. For "parallel" and "serial" this is one
+geometry per layer, recycled to the number of layers; for "early" it is
+a candidate set that \code{mclust} selects among by BIC.
+\item \code{NULL} -- select by BIC among all \code{mclust} models,
+unfiltered. Retained for backward compatibility; \code{"auto"} returns
+the same geometry far faster.
+}
+The fitted object always reports the concrete geometry actually used, never
+\code{"auto"}. See \code{?mclust::mclustModelNames} for the model names.}
 
 \item{useY}{logical, if TRUE, EM algorithm fits a supervised LUCID; otherwise
 unsupervised LUCID.}
@@ -64,14 +87,13 @@ fails to converge.}
 \item{Rho_G}{A scalar. This parameter is the LASSO penalty to regularize
 exposure coefficients in the G-to-X model. \code{CoG} adjustment covariates
 are included unpenalized. If user wants to tune the penalty, use the wrapper
-function \code{lucid}. Penalty tuning is supported for "early" and
-"parallel". For "serial", only scalar penalty inputs are supported.}
+function \code{lucid}. Penalty tuning is supported for all three
+integration strategies, "serial" included.}
 
 \item{Rho_Z_Mu}{A scalar. This parameter is the LASSO penalty to
 regularize cluster-specific means for omics data (Z). If user wants to tune the
 penalty, use the wrapper function \code{lucid}. Penalty tuning is supported
-for "early" and "parallel". For "serial", only scalar penalty inputs are
-supported.}
+for all three integration strategies, "serial" included.}
 
 \item{Rho_Z_Cov}{A scalar. This parameter is the graphical LASSO
 penalty to estimate sparse cluster-specific variance-covariance matrices for omics
@@ -79,7 +101,12 @@ data (Z). If user wants to tune the penalty, use the wrapper function \code{luci
 Penalty tuning is supported for "early" and "parallel". For "serial", only
 scalar penalty inputs are supported.}
 
-\item{family}{The distribution of the outcome}
+\item{family}{The distribution of the outcome. For \code{"binary"}, if a
+cluster's outcome coefficient ends up extreme (\code{|log-odds| > 10}) --
+the signature of (quasi-)complete separation between cluster membership
+and Y, an expected risk at small \code{N} since finding clusters that
+associate with Y is the whole point of LUCID -- a warning names the
+affected coefficient; see \code{outcome_penalty} for how to avoid it.}
 
 \item{seed}{Random seed to initialize the EM algorithm}
 
@@ -110,6 +137,49 @@ fit with the highest observed-data log-likelihood is returned. Per-start
 log-likelihoods are recorded in \code{em_control$start_loglik}, which is worth
 inspecting: a wide spread indicates the likelihood surface is multi-modal and
 that a single start would have been unreliable.}
+
+\item{outcome_penalty}{For \code{family = "binary"} only: \code{"none"}
+(default) fits the outcome model with plain \code{glm(family = binomial())}.
+\code{"firth"} uses Firth's penalized-likelihood logistic regression (via
+the \pkg{logistf} package) instead. At small \code{N}, cluster membership
+can end up (quasi-)perfectly separating a binary Y -- LUCID's whole
+purpose is finding clusters that associate with Y, so this is an expected
+risk, not a sign anything is wrong with the fit -- and under separation
+plain logistic regression's MLE, while finite, is numerically extreme
+(very large odds ratios with very wide confidence intervals that are not
+reliable point/interval estimates). \code{estimate_lucid()} warns when
+this happens (a cluster's outcome coefficient exceeds |log-odds| = 10);
+\code{outcome_penalty = "firth"} avoids it by construction, at the cost of
+a small bias toward the null on every outcome coefficient (Firth's
+penalty is a global bias-variance tradeoff, not something applied only
+when separation occurs). Ignored (and an error if explicitly requested)
+for \code{family = "normal"}, which has no equivalent separation to
+correct for.}
+
+\item{Beta_ridge}{A non-negative scalar (default 0). Ridge (weight-decay)
+penalty on the multinomial cluster-assignment coefficients (G -> X, and,
+for "serial", the stage-to-stage transition coefficients), passed to
+\code{nnet::multinom(decay = )}. Unlike \code{Rho_G} it does no selection,
+so it is applied at every serial stage. A small value (e.g. 0.01-0.1)
+keeps the coefficients finite when a cluster is (nearly) perfectly
+predicted -- separation, which otherwise produces huge, unstable estimates
+and bootstrap intervals. Fits flag suspected separation in
+\code{em_control$separation} and with a warning. Not used together with
+\code{Rho_G > 0}, whose LASSO already regularizes these coefficients.}
+
+\item{outcome_method}{How the cluster-to-outcome (X -> Y) model is
+estimated. "auto" (default) uses "weighted" when \code{useY = TRUE} (the
+outcome model is part of the EM) and "pip" when \code{useY = FALSE}: a
+regression of Y on each subject's non-reference posterior cluster
+probabilities (plus \code{CoY}), which is not attenuated towards zero by
+cluster misclassification (the estimator of LUCIDus 3.1.0). "weighted" with
+\code{useY = FALSE} reproduces LUCIDus 3.2.0-3.3.0.}
+
+\item{init_model}{Optional fitted model of the same \code{lucid_model}, K
+and data dimensions to initialize the EM from (warm start), e.g. the point
+estimate when refitting a bootstrap resample. For "serial", each stage is
+initialized from the corresponding \code{init_model$submodel[[i]]}. A
+mismatched model is ignored with a warning.}
 }
 \value{
 An object of class \code{early_lucid}, \code{lucid_parallel} or
@@ -140,30 +210,60 @@ observation, \eqn{r_{ij}} of Eq 3. An \code{N} by \code{K} matrix for
 integers for "parallel" and "serial".}
 \item{var.names}{Names of the G, Z and Y variables, as
 \code{list(Gnames, Znames, Ynames)}.}
-\item{init_omic.data.model}{The \code{mclust} geometric model used for the
-omics covariances.}
+\item{init_omic.data.model}{The \code{mclust} geometric model actually used
+for the omics covariances -- a concrete model name, never \code{"auto"},
+with one entry per omics layer for "parallel" and per stage for "serial".
+Under automatic selection this is the geometry BIC chose, which is what
+\code{summary()} counts parameters from and what \code{boot_lucid()}
+refits, so every bootstrap replicate uses the same geometry as the point
+estimates.}
 \item{family}{Outcome distribution, "normal" or "binary".}
 \item{useY}{Whether the outcome was used in fitting, i.e. whether the model
 is supervised.}
-\item{Z}{The omics data. For "early" and "parallel" this is the data the
-model was fitted to, so sporadically missing cells hold their imputed
-values and listwise-missing rows remain \code{NA}. For "serial" it is the
-omics data \emph{as supplied}, still containing every missing value:
-imputation happens inside each stage, so the imputed omics for stage
-\code{i} are in \code{submodel[[i]]$Z}.}
+\item{Z}{The omics data the model was fitted to, for every integration
+strategy: sporadically missing cells hold their imputed values and
+listwise-missing rows remain \code{NA}. For "serial" it is a list with
+one element per stage, each that stage's fitted omics (identical to
+\code{submodel[[i]]$Z}). Before 3.3.0 a serial fit stored the omics
+\emph{as supplied} here instead, with every missing value intact.}
 \item{init_impute}{The imputation method used to initialize missing omics
 values.}
 \item{init_par}{The parameter-initialization method used.}
 \item{Rho}{The penalties actually applied, as
-\code{list(Rho_G, Rho_Z_Mu, Rho_Z_Cov)}.}
+\code{list(Rho_G, Rho_Z_Mu, Rho_Z_Cov)}. On a \code{\link{lucid}}
+fit this reports the penalties that were \emph{tuned}; the companion
+\code{Rho_fit} there records what the returned estimates were produced
+under (zero, after the selection refit). \code{\link{boot_lucid}}
+reads \code{Rho_fit}.}
+\item{outcome_penalty}{The \code{outcome_penalty} the model was fit
+with (\code{"none"} or \code{"firth"}); \code{boot_lucid()} reads
+this back to refit every bootstrap replicate the same way.}
 \item{missing_summary}{How much omics data was missing and in what pattern,
 using the taxonomy of the incomplete-omics extension: \code{complete_rows},
 \code{listwise_rows} (a whole omics layer missing for that subject) and
 \code{sporadic_rows} (some features missing), the corresponding
 proportions, and cell-level counts \code{total_missing_cells},
-\code{sporadic_missing_cells} and \code{prop_total_missing_cells}. A
-list by layer for "parallel"; for "serial", \code{n_stages} and a
-per-stage breakdown.}
+\code{sporadic_missing_cells} and \code{prop_total_missing_cells}.
+
+For "parallel", a \code{layer_summary} data frame plus
+\code{cross_layer}: the pooled proportion of missing \emph{cells} (not
+the mean of per-layer rates, which would weight a one-feature layer like
+a fifty-feature one), \code{rows_missing_any_layer},
+\code{rows_missing_all_layers} and \code{missing_pattern_counts}, the
+joint across-layer pattern. The joint view is what distinguishes a
+subject missing one whole layer -- who still contributes to every other
+layer's E-step -- from one missing all of them.
+
+For "serial", \code{n_stages}, a per-stage breakdown, and
+\code{carried_forward}, which holds \code{by_stage} (subjects with no
+observed omics value at all, per stage) and \code{into_next_stage} (the
+same counts per transition). See the Missing data section below for why
+that matters.
+
+When anything was imputed, \code{imputation_quality} holds the
+\code{\link{check_imputation_quality}} score for the fit's own
+imputation (per layer for "parallel"); a fit whose imputed values sit far
+from the observed ones warns rather than passing silently.}
 \item{em_control}{The stopping controls used (\code{tol}, \code{max_itr},
 \code{max_tot.itr}), which bootstrap refits reuse, together with
 convergence diagnostics. For "early" and "parallel" these are
@@ -180,8 +280,13 @@ by stage); the full diagnostics for a stage are in
 log-likelihood trace is checked for monotonicity as it is recorded: a
 decrease beyond a small, majorization-step-aware slack triggers a
 \code{warning()} naming the iteration (or stage) and the two values,
-since that indicates a numerical problem rather than expected EM
-behaviour.}
+once per fit with a total rather than once per iteration. What such a
+decrease means depends on the regime, and the message says so: under a
+plain EM step the objective cannot decrease, so a drop is a genuine
+numerical problem; under sporadic missingness or a penalty the
+imputation step is a majorization and the penalized mean/covariance
+updates are approximate maximizers, so a bounded decrease is expected
+behaviour of the algorithm as specified.}
 }
 
 The remaining components appear only for some model types:
@@ -229,6 +334,69 @@ only.}
 \description{
 EM algorithm to estimate LUCID with one or multiple omics layers
 }
+\section{Cluster labels}{
+
+Cluster labels are arbitrary in a mixture model, so LUCIDus fixes them by a
+deterministic rule. When the outcome is used to estimate the clusters
+(\code{useY = TRUE}), clusters are ordered by increasing outcome level (for
+"serial", at the final stage). Every model or stage estimated without the
+outcome (\code{useY = FALSE}, and every non-final "serial" stage) is
+ordered by expected cluster size: cluster 1 (the reference) is the largest
+cluster, with near-ties broken by the omics cluster means. With
+\code{useY = FALSE} the labels therefore do not depend on which outcome is
+attached.
+}
+
+\section{Covariates in "serial"}{
+
+\code{CoG} adjusts the first stage's exposure-to-cluster model only and
+\code{CoY} the outcome model of the final stage only; later stages are
+regressed on the previous stage's posterior probabilities alone.
+}
+
+\section{Missing data}{
+
+Missing values are allowed in \code{Z} only (a missing value in \code{G},
+\code{Y}, \code{CoG} or \code{CoY} is rejected), and are handled for all
+three integration strategies, for both outcome families. Two patterns are
+modelled, following the incomplete-omics extension: \emph{listwise}, where
+a subject has no omics measurement at all, whose likelihood contribution
+drops the omics term so its cluster posterior is driven by the exposures
+(and the outcome, if supervised); and \emph{sporadic}, where individual
+cells are missing, which are treated as parameters and re-imputed inside
+the EM loop from the current cluster model. Both may occur together. For a
+"parallel" fit each layer is handled on its own, so a subject missing one
+whole layer still contributes fully to every other layer.
+
+A feature with \strong{no} observed value in any row is rejected: no
+cluster mean or covariance can be estimated for it.
+
+Two consequences of the sporadic (integrated-imputation) approach are worth
+stating plainly, because they affect how the reported numbers may be used:
+\itemize{
+\item \code{likelihood} is the \strong{integrated-imputation
+objective}, not the observed-data likelihood: once a cell is imputed the
+density is evaluated at full dimension, treating the imputed value as
+data. It is therefore not comparable across datasets with different
+amounts of missingness, and the BIC inherits that -- the imputed cells
+are not counted as parameters and \code{N} is charged in full.
+\item \code{\link{predict_lucid}} instead \emph{marginalizes} over
+missing coordinates, evaluating the density on the observed ones only.
+So the same subject's cluster posterior can differ slightly between fit
+time and predict time. Neither is wrong; they are different, and
+deliberately so.
+}
+
+For a "serial" model, missingness is handled within each stage and is
+\strong{not} propagated across stages: a subject with no omics at stage 1
+is carried into stage 2 as a fully-weighted pseudo-exposure, because that
+stage's "G" is the previous stage's posterior cluster probabilities. This is
+a property of the serial specification (each stage is its own sub-model),
+not something the fit corrects;
+\code{missing_summary$carried_forward} reports how many subjects are
+affected so the limitation is at least visible.
+}
+
 \examples{
 i <- 1008
 set.seed(i)

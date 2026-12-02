@@ -19,11 +19,16 @@
 #' @param dimG_exposure Number of true exposure columns in \code{G}
 #'   (remaining columns are covariates, never penalized); defaults to all of
 #'   \code{ncol(G)}.
-#' @return A list: \code{Beta} (per-layer coefficient matrices), and
+#' @param decay Ridge (weight-decay) penalty for the unpenalized branch
+#'   (\code{Beta_ridge}); 0 gives the plain maximum-likelihood fit.
+#' @return A list: \code{Beta} (per-layer coefficient matrices),
 #'   \code{selectG}/\code{selectG_layer} (selection indicators, if
-#'   \code{selectG}).
+#'   \code{selectG}), and \code{penalty}, the penalty actually used in each
+#'   layer (one element per layer; cross-validated per layer when
+#'   \code{penalty} was \code{NULL}).
 #' @noRd
-Mstep_GtoX <- function(G, r, selectG, penalty, K, N, dimG_exposure = NULL) {
+Mstep_GtoX <- function(G, r, selectG, penalty, K, N, dimG_exposure = NULL,
+                       decay = 0) {
   nOmics <- length(K)
   dimG_total <- ncol(G)
   if(is.null(dimG_exposure)) {
@@ -39,6 +44,12 @@ Mstep_GtoX <- function(G, r, selectG, penalty, K, N, dimG_exposure = NULL) {
   fit <- vector(mode = "list", length = nOmics)
   Beta <- vector(mode = "list", length = nOmics)
   selectG_results <- vector(mode = "list", length = nOmics)
+  # One penalty per layer: with `penalty = NULL` each layer cross-validates its
+  # own, and the caller should be able to see which was used where.  Seeded
+  # with the supplied value (0 when none) rather than NA, so this field is
+  # always finite -- a package-wide invariant the test suite checks.
+  penalty_used <- rep(if (is.null(penalty)) 0 else as.numeric(penalty)[1],
+                      nOmics)
   
   for(i in 1:nOmics) {
     r_margin <- t(sapply(1:N, function(j) {
@@ -50,22 +61,28 @@ Mstep_GtoX <- function(G, r, selectG, penalty, K, N, dimG_exposure = NULL) {
         stop("At least 2 exposure variables are needed for feature selection")
       }
       
-      # Try multiple lambda values if penalty is NULL
-      if(is.null(penalty)) {
+      # Cross-validate the penalty when none was supplied.  Assigning to
+      # `penalty` here used to LEAK layer 1's chosen lambda into every later
+      # layer (and back out through the return value), so layers 2..n were
+      # silently penalized at a lambda cross-validated for layer 1's data.
+      # Each layer now gets its own.
+      penalty_i <- penalty
+      if(is.null(penalty_i)) {
         cv_fit <- cv.glmnet(as.matrix(G), 
                            as.matrix(r_margin),
                            family = "multinomial",
                            alpha = 1,
                            penalty.factor = penalty.factor)
-        penalty <- cv_fit$lambda.min
+        penalty_i <- cv_fit$lambda.min
       }
+      penalty_used[i] <- penalty_i
       
       # Fit lasso with optimal/provided penalty
       tryLasso <- try({
         fit_lasso <- glmnet(as.matrix(G),
                            as.matrix(r_margin),
                            family = "multinomial",
-                           lambda = penalty,
+                           lambda = penalty_i,
                            penalty.factor = penalty.factor)
         
         # D2: glmnet's multinomial fit returns one coefficient block per
@@ -99,8 +116,9 @@ Mstep_GtoX <- function(G, r, selectG, penalty, K, N, dimG_exposure = NULL) {
         selectG_results[[i]] <- rep(TRUE, dimG_exposure)
       }
     } else {
-      # Unpenalized regression
-      temp_fit <- suppressWarnings(nnet::multinom(r_margin ~ G, trace = FALSE))
+      # Unpenalized (or ridge-penalized, decay = Beta_ridge) regression
+      temp_fit <- suppressWarnings(nnet::multinom(r_margin ~ G, trace = FALSE,
+                                                  decay = decay))
       fit[[i]] <- temp_fit
       Beta[[i]] <- coef(temp_fit)
       selectG_results[[i]] <- rep(TRUE, dimG_exposure)
@@ -116,7 +134,7 @@ Mstep_GtoX <- function(G, r, selectG, penalty, K, N, dimG_exposure = NULL) {
     fit = fit,
     Beta = Beta,
     selectG = selectG_results,
-    penalty = penalty
+    penalty = penalty_used
   ))
 }
 
@@ -202,9 +220,9 @@ Mstep_XtoZ <- function(Z, r, K, modelNames, N, na_pattern, selectZ = FALSE, pena
       )
     } else {
       # Standard GMM without feature selection
-      temp_fit <- mstep(data = Z[[i]][na_pattern[[i]]$indicator_na != 3, ],
+      temp_fit <- mstep(data = Z[[i]][na_pattern[[i]]$indicator_na != 3, , drop = FALSE],
                        G = K[i],
-                       z = r_margin[na_pattern[[i]]$indicator_na != 3, ],
+                       z = r_margin[na_pattern[[i]]$indicator_na != 3, , drop = FALSE],
                        modelName = modelNames[i])
       fit[[i]] <- temp_fit
       Mu[[i]] <- t(temp_fit$parameters$mean)  # Transpose to get K x M format
@@ -213,27 +231,17 @@ Mstep_XtoZ <- function(Z, r, K, modelNames, N, na_pattern, selectZ = FALSE, pena
     }
   }
   
-  # Update log-likelihood with regularization penalties
-  loglik <- 0
-  if(selectZ) {
-    for(i in 1:nOmics) {
-      if(penalty.mu > 0) {
-        loglik <- loglik - penalty.mu * sum(abs(Mu[[i]]))
-      }
-      if(penalty.cov > 0) {
-        for(k in 1:K[i]) {
-          loglik <- loglik - penalty.cov * sum(abs(Sigma[[i]][,,k]))
-        }
-      }
-    }
-  }
-  
+  # The penalty term the EM loop subtracts from the observed-data
+  # log-likelihood now lives in parallel_penalty_value() (R/em_utils.R), which
+  # the loop in estimate_lucid() actually reads and which penalizes the
+  # PRECISION matrix, as glasso does.  A duplicate accounting used to be
+  # computed here, returned as `loglik`, penalized the COVARIANCE instead, and
+  # was never read by anything.
   return(list(
     fit = fit,
     Mu = Mu,
     Sigma = Sigma,
-    selectZ = selectZ_results,
-    loglik = loglik
+    selectZ = selectZ_results
   ))
 }
 
@@ -247,11 +255,14 @@ Mstep_XtoZ <- function(Z, r, K, modelNames, N, na_pattern, selectZ = FALSE, pena
 #' @param N Number of observations.
 #' @param family "normal" or "binary".
 #' @param CoY Optional outcome covariates.
+#' @param outcome_penalty For a binary outcome: \code{"none"} or
+#'   \code{"firth"} (see \code{\link{fit_early_outcome}}).
 #' @return See \code{fit_parallel_outcome()}.
 #' @noRd
-Mstep_XtoY <- function(Y, r, K, N, family, CoY) {
+Mstep_XtoY <- function(Y, r, K, N, family, CoY, outcome_penalty = "none") {
   fit_parallel_outcome(
     Y = Y, r = r, K = K, N = N,
-    family = to_parallel_family(family), CoY = CoY
+    family = to_parallel_family(family), CoY = CoY,
+    outcome_penalty = outcome_penalty
   )
 }

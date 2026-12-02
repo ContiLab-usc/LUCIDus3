@@ -63,8 +63,8 @@ making it the counterfactual mode: hold the fitted model fixed, vary
 \code{G}, and read off what the model implies. It is the only mode in which
 \code{Z} may be omitted, and it is also the only one that returns
 \code{pred.z}. Supplied \code{Z} and \code{Y} are ignored (with a printed
-notice) for "early", "parallel", and "serial", so results are unchanged by
-passing them.}
+notice when \code{verbose = TRUE}) for "early", "parallel", and "serial",
+so results are unchanged by passing them.}
 
 \item{verbose}{A flag indicates whether detailed information
 is printed in console. Default is FALSE. Applies consistently to all three

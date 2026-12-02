@@ -41,8 +41,8 @@
 #' \code{G}, and read off what the model implies. It is the only mode in which
 #' \code{Z} may be omitted, and it is also the only one that returns
 #' \code{pred.z}. Supplied \code{Z} and \code{Y} are ignored (with a printed
-#' notice) for "early", "parallel", and "serial", so results are unchanged by
-#' passing them.
+#' notice when \code{verbose = TRUE}) for "early", "parallel", and "serial",
+#' so results are unchanged by passing them.
 #' @param verbose A flag indicates whether detailed information
 #' is printed in console. Default is FALSE. Applies consistently to all three
 #' model types (early, parallel, serial).
@@ -202,7 +202,7 @@ predict_lucid <- function(model,
         if (is.numeric(K[[1]])){
           #if the first serial sub model is early integration (1 layer)
           temp_pred = pred_lucid(model = model$submodel[[1]], lucid_model = "early", G = G, Z = if (g_computation) NULL else Z[[1]], Y = NULL,
-                                CoG = CoG, CoY = NULL, g_computation = g_computation, response = FALSE)
+                                CoG = CoG, CoY = NULL, g_computation = g_computation, response = FALSE, verbose = verbose)
 
           post.p.list[[1]] = temp_pred$inclusion.p
           pred.x.list[[1]] = temp_pred$pred.x
@@ -214,7 +214,7 @@ predict_lucid <- function(model,
         }else{
           #if the first serial sub model is lucid in parallel
           temp_pred = pred_lucid(model = model$submodel[[1]], lucid_model = "parallel", G = G, Z = if (g_computation) NULL else Z[[1]], Y = NULL,
-                                 CoG = CoG, CoY = NULL, g_computation = g_computation, response = FALSE)
+                                 CoG = CoG, CoY = NULL, g_computation = g_computation, response = FALSE, verbose = verbose)
 
           post.p.list[[1]] = temp_pred$inclusion.p
           pred.x.list[[1]] = temp_pred$pred.x
@@ -234,7 +234,7 @@ predict_lucid <- function(model,
         if (is.numeric(K[[i]])){
           #if the middle serial sub model is early integration (1 layer)
           temp_pred = pred_lucid(model = model$submodel[[i]], lucid_model = "early", G = post.p, Z = if (g_computation) NULL else Z[[i]], Y = NULL,
-                                 CoG = NULL, CoY = NULL, g_computation = g_computation, response = FALSE)
+                                 CoG = NULL, CoY = NULL, g_computation = g_computation, response = FALSE, verbose = verbose)
 
           post.p.list[[i]] = temp_pred$inclusion.p
           pred.x.list[[i]] = temp_pred$pred.x
@@ -246,7 +246,7 @@ predict_lucid <- function(model,
         }else{
           #if the first serial sub model is lucid in parallel
           temp_pred = pred_lucid(model = model$submodel[[i]], lucid_model = "parallel", G = post.p, Z = if (g_computation) NULL else Z[[i]], Y = NULL,
-                                 CoG = NULL, CoY = NULL, g_computation = g_computation, response = FALSE)
+                                 CoG = NULL, CoY = NULL, g_computation = g_computation, response = FALSE, verbose = verbose)
 
           post.p.list[[i]] = temp_pred$inclusion.p
           pred.x.list[[i]] = temp_pred$pred.x
@@ -267,7 +267,7 @@ predict_lucid <- function(model,
         if (is.numeric(K[[i]])){
           #if the last serial sub model is early integration (1 layer)
           temp_pred = pred_lucid(model = model$submodel[[i]], lucid_model = "early", G = post.p, Z = if (g_computation) NULL else Z[[i]], Y = if (g_computation) NULL else Y,
-                                 CoG = NULL, CoY = CoY, g_computation = g_computation, response = response)
+                                 CoG = NULL, CoY = CoY, g_computation = g_computation, response = response, verbose = verbose)
 
           post.p.list[[i]] = temp_pred$inclusion.p
           pred.x.list[[i]] = temp_pred$pred.x
@@ -280,7 +280,7 @@ predict_lucid <- function(model,
         }else{
           #if the last serial sub model is parallel (multiple layers)
           temp_pred = pred_lucid(model = model$submodel[[i]], lucid_model = "parallel", G = post.p, Z = if (g_computation) NULL else Z[[i]], Y = if (g_computation) NULL else Y,
-                                 CoG = NULL, CoY = CoY, g_computation = g_computation, response = response)
+                                 CoG = NULL, CoY = CoY, g_computation = g_computation, response = response, verbose = verbose)
 
           post.p.list[[i]] = temp_pred$inclusion.p
           pred.x.list[[i]] = temp_pred$pred.x
@@ -463,7 +463,9 @@ pred_lucid <- function(model,
     family.list <- switch(model_family_std,
                           normal = normal(K = K, dimCoY),
                           binary = binary(K = K, dimCoY))
-    useY_flag <- ifelse(is.null(Y), FALSE, TRUE)
+    # Y informs the cluster posterior only for a model fitted with the outcome;
+    # a useY = FALSE model's clusters are defined without Y (3.3.1 fix).
+    useY_flag <- !is.null(Y) && !identical(model$useY, FALSE)
     # 1 - predict latent cluster
     if (g_computation == FALSE){
       res <- Estep_early(beta = beta,
@@ -525,13 +527,10 @@ pred_lucid <- function(model,
       if (is.null(z_names)) {
         z_names <- paste0("Z", seq_len(ncol(mu)))
       }
-      pred.z = matrix(NA, nrow = n, ncol = ncol(mu))
-      colnames(pred.z) = z_names
-      for (i in 1:n){
-        p_i = res.r[i,]
-        mu_i = colSums(p_i * mu)
-        pred.z[i,] = mu_i
-      }
+      # pred.z[i, ] = colSums(res.r[i, ] * mu), for every row i, is exactly
+      # the matrix product res.r %*% mu (an n x K times K x M multiply) --
+      # one BLAS call instead of an explicit per-row loop.
+      pred.z = res.r %*% mu
       colnames(pred.z) = z_names
       
       results <- list(inclusion.p = res.r,
@@ -604,7 +603,9 @@ pred_lucid <- function(model,
     Mu = model$res_Mu
     Sigma = model$res_Sigma
     Gamma <- model$res_Gamma$Gamma
-    useY_flag <- ifelse(is.null(Y), FALSE, TRUE)
+    # Y informs the cluster posterior only for a model fitted with the outcome;
+    # a useY = FALSE model's clusters are defined without Y (3.3.1 fix).
+    useY_flag <- !is.null(Y) && !identical(model$useY, FALSE)
     
     if(g_computation == FALSE){
       Estep_array <- Estep(G = G, Z = Z, Y = Y,

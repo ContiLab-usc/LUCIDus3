@@ -103,9 +103,19 @@ test_that("serial recovers each stage and the between-stage transition", {
   # is comparable to truth$delta[[i]] -- the coefficients actually used to
   # generate that transition, which truth$beta never held.
   expect_length(fit$res_Delta, 2L)
+  # Labels are a convention (3.3.1: size-based for stages fitted without Y), so
+  # orient each stage to the truth before comparing a transition's sign: a
+  # swapped downstream stage negates the row, a swapped upstream stage the
+  # column (K = 2).
+  swapped <- vapply(1:3, function(i) {
+    !identical(as.integer(match_clusters(as.matrix(fit$submodel[[i]]$res_Mu),
+                                         as.matrix(d$truth$mu[[i]]))$perm), 1:2)
+  }, logical(1))
   for (i in 1:2) {
     got <- as.matrix(fit$res_Delta[[i]])
     got <- sweep(got, 2, got[1, ], "-")
+    if (swapped[i + 1]) got[2, ] <- -got[2, ]
+    if (swapped[i]) got[2, 2] <- -got[2, 2]
     want <- d$truth$delta[[i]]
     expect_equal(dim(got), dim(want), info = paste("delta", i))
     # the transition effect must be present and of the right sign, which is the

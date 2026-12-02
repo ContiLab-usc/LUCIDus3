@@ -33,9 +33,15 @@ test_that("D3: parallel penalized Z deselects features whose means are zero", {
   skip_on_cran()
   d <- sim_lucid("parallel", N = 300, K = c(2, 2), n_layer = 2, M = 4,
                  family = "normal", seed = 63)
-  strong <- suppressMessages(lucid(G = d$G, Z = d$Z, Y = d$Y, K = list(2, 2),
-                                   lucid_model = "parallel", family = "normal",
-                                   Rho_Z_Mu = 500))
+  # estimate_lucid(), not lucid(): this test is about what the penalized
+  # parallel M-step produces, and as of 3.3.0 lucid() refits the selected
+  # model UNPENALIZED (as it always did for early), so its returned means are
+  # deliberately not shrunk. The penalized fit is what estimate_lucid() gives.
+  strong <- suppressWarnings(suppressMessages(
+    estimate_lucid(G = d$G, Z = d$Z, Y = d$Y, K = c(2, 2),
+                   lucid_model = "parallel", family = "normal",
+                   Rho_Z_Mu = 500)
+  ))
   sz <- strong$select$selectZ[[1]]
   n_sel <- if (is.null(dim(sz))) sum(sz) else sum(colSums(sz) > 0)
   expect_true(all(abs(strong$res_Mu[[1]]) < 1e-10))

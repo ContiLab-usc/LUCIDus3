@@ -18,7 +18,9 @@
 #' @param ... Additional arguments. \code{boot.se} accepts an object returned by
 #'   \code{\link{boot_lucid}}, whose confidence limits are then shown alongside
 #'   the point estimates. \code{auto_print = FALSE} suppresses printing and
-#'   returns the summary list only.
+#'   returns the summary list only. \code{geometry_df = TRUE} switches the BIC
+#'   to the geometry-aware covariance parameter count for this call only (see
+#'   the BIC section below).
 #' @return A list of class \code{sumlucid_early} with components:
 #'   \describe{
 #'     \item{BIC, loglik}{The Bayesian information criterion and the
@@ -30,7 +32,9 @@
 #'       \code{K}, \code{n_observations}, and \code{n_features}, which counts
 #'       \emph{retained} exposures and omics features.}
 #'     \item{feature_selection}{Which exposures and omics features survived, and
-#'       how many were dropped.}
+#'       how many were dropped. On a \code{\link{lucid}} fit made with a
+#'       penalty, see \code{\link{get_selected_G}}/\code{\link{get_selected_Z}}
+#'       for the same information in the \emph{original} feature space.}
 #'     \item{regularization}{The penalties in force, \code{Rho_G},
 #'       \code{Rho_Z_Mu} and \code{Rho_Z_Cov}.}
 #'     \item{parameters}{Estimates restricted to the retained features:
@@ -42,10 +46,71 @@
 #'       \code{\link{estimate_lucid}}.}
 #'     \item{boot.se}{The \code{boot.se} argument as supplied, or \code{NULL}.}
 #'   }
-#'   When \code{boot.se} is supplied, every printed bootstrap CI table
-#'   (G-to-X, cluster-to-Y, and cluster-specific omics means) gains a
-#'   \code{sig} column: \code{"*"} where the normal-theory confidence
-#'   interval excludes 0, \code{""} otherwise.
+#' @section Bootstrap CI tables:
+#' When \code{boot.se} is supplied, every printed CI table (G-to-X,
+#' cluster-to-Y, and cluster-specific omics means) carries:
+#' \itemize{
+#'   \item \code{estimate} (or \code{gamma}/\code{Gamma}) -- the
+#'     \emph{supplied model's} own coefficient, the same number this function
+#'     prints without \code{boot.se};
+#'   \item \code{norm_lower}/\code{norm_upper} -- the normal-theory limits.
+#'     These are \strong{bias-corrected} (\code{boot::norm.ci} centres them
+#'     on \eqn{2 t_0 - \bar{t}}), so they need not bracket \code{estimate};
+#'     that is the method, not an inconsistency, and a note above the tables
+#'     says so along with the confidence level used;
+#'   \item \code{sig} -- \code{"*"} where the interval excludes 0,
+#'     \code{""} where it does not, and \code{"NA"} where no interval could
+#'     be formed at all (too few finite replicates for that parameter). The
+#'     last case used to print as \code{""}, indistinguishable from
+#'     "tested, not significant";
+#'   \item \code{OR}, \code{OR_lower}, \code{OR_upper} on the log-odds
+#'     tables -- the elementwise \code{exp()} of the coefficient columns.
+#'     \code{sig} is always assessed on the coefficient scale (null = 0).
+#'     Note the \strong{intercept} row's \code{exp()} is a baseline odds, not
+#'     an odds ratio.
+#' }
+#' The percentile limits are computed but not printed (\code{sig} is
+#' determined from the normal interval alone); they remain on the
+#' \code{\link{boot_lucid}} object.
+#'
+#' @section BIC and parameter counting:
+#' \code{BIC} is \eqn{-2 \log L + D \log N} (Eq 13), with \code{D} reduced
+#' by one per variable the penalty deselected (Eq 18). Four caveats matter when
+#' comparing BIC values:
+#' \itemize{
+#'   \item \strong{Covariance geometry.} The covariance contribution is
+#'     charged as \eqn{K M (M + 1) / 2}, the \emph{unconstrained} count,
+#'     regardless of the \code{mclust} geometry actually fitted
+#'     (\code{init_omic.data.model}, by default selected by BIC, usually has
+#'     fewer free parameters -- 25 rather than 30 at \eqn{M = 5, K = 2} for
+#'     \code{"EEV"}, and 1 for \code{"EII"}). This inflates BIC, biases \code{K} selection towards
+#'     smaller \code{K}, and within one penalty grid favours penalized
+#'     candidates, which really do estimate unstructured/glasso covariances.
+#'     The default is kept so previously reported values reproduce; set
+#'     \code{options(LUCIDus.geometry_df = TRUE)} or pass
+#'     \code{geometry_df = TRUE} for the geometry-aware count (it is applied
+#'     only to unpenalized fits, where the covariance really did come from
+#'     \code{mclust}).
+#'   \item \strong{\code{Rho_Z_Cov} earns no credit.} Selection is driven by
+#'     the cluster means, so zeroing off-diagonal precision entries reduces the
+#'     log-likelihood without reducing \code{D}. Tuning \code{Rho_Z_Cov}
+#'     alone can therefore only raise BIC, and \code{Rho_Z_Cov = 0} wins
+#'     almost mechanically.
+#'   \item \strong{Eq 18 undercounts sparsity.} Deselecting one exposure
+#'     actually zeroes \eqn{K - 1} coefficients and one omics feature zeroes
+#'     \eqn{K} means plus a covariance row and column; Eq 18 subtracts 1. This
+#'     is fidelity to the paper, not an oversight, but it means penalized fits
+#'     are charged nearly the full count.
+#'   \item \strong{Not comparable across \code{lucid_model}.} An early fit
+#'     estimates one residual SD per cluster where a parallel fit estimates
+#'     one, and a serial BIC is the sum of its stages' own BICs, paying
+#'     \eqn{\log N} once per stage. Compare BIC within an integration
+#'     strategy, not across them. For a \code{\link{lucid}} fit made with a
+#'     penalty, this BIC is also computed on the refit's reduced dimensions and
+#'     so need not equal the \code{BIC} in \code{\link{tune_lucid}}'s table
+#'     that selected it.
+#' }
+#'
 #' @seealso \code{\link{boot_lucid}} for the confidence limits, and
 #'   \code{\link{predict_lucid}} for cluster and outcome prediction.
 #' @export
@@ -106,9 +171,45 @@ summary_lucid <- function(object, ...) {
   df <- as.data.frame(df)
   df <- df[, setdiff(colnames(df), c("perc_lower", "perc_upper")), drop = FALSE]
   excludes_null <- df[[lower]] > 0 | df[[upper]] < 0
-  df$sig <- ifelse(is.na(excludes_null), "", ifelse(excludes_null, "*", ""))
+  # An interval that could NOT be formed (too few finite replicates for this
+  # parameter, a failed refit) is not the same claim as an interval that was
+  # formed and happens to cover 0.  Printing "" for both read as "tested, not
+  # significant", so mark the former "NA" instead.
+  df$sig <- ifelse(is.na(excludes_null), "NA", ifelse(excludes_null, "*", ""))
   df
 }
+
+#' One-line explanation of the bootstrap CI columns
+#'
+#' Printed once per summary, before the parameter tables, instead of repeating
+#' the caveats in every table header. Covers three things a reader will
+#' otherwise mis-read: the confidence level actually used, the fact that the
+#' normal limits are bias-corrected (\code{boot::norm.ci} centres them on
+#' \code{2*t0 - mean(t)}, so they need not bracket the printed
+#' \code{estimate} -- that is the method, not an inconsistency), and that
+#' \code{exp()} of an intercept row is a baseline odds rather than an odds
+#' ratio.
+#'
+#' @param boot.se The \code{boot.se} object supplied to \code{summary()}.
+#' @return Invisibly \code{NULL}; called for its \code{cat()} side effect.
+#' @noRd
+.cat_boot_note <- function(boot.se) {
+  if (is.null(boot.se)) return(invisible(NULL))
+  # A serial summary delegates to one stage printer per stage, so without this
+  # the note would repeat once per stage; print.sumlucid_serial() prints it
+  # once for the whole model instead.
+  if (isTRUE(attr(boot.se, "suppress_note"))) return(invisible(NULL))
+  conf <- if (is.list(boot.se) && !is.null(boot.se$conf)) boot.se$conf else NULL
+  level <- if (is.null(conf)) "" else sprintf(" %g%%", 100 * conf)
+  cat(sprintf(paste0(
+    "Bootstrap%s confidence limits (normal-theory, bias-corrected: centred on\n",
+    "  2*t0 - mean(t), so they need not bracket `estimate`). `sig` is assessed on\n",
+    "  the coefficient scale (null = 0); \"NA\" means no interval could be formed.\n",
+    "  Where an OR column is shown it is exp() of each coefficient column, so the\n",
+    "  intercept row is a baseline odds, not an odds ratio.\n"), level))
+  invisible(NULL)
+}
+
 
 #' Number of estimated outcome-model parameters
 #'
@@ -133,9 +234,249 @@ outcome_npars <- function(object) {
 #' @param K Number of clusters.
 #' @return \code{K * n_features * (n_features + 1) / 2}.
 #' @noRd
-covariance_npars <- function(n_features, K) {
-  K * n_features * (n_features + 1L) / 2L
+covariance_npars <- function(n_features, K, model_name = NULL,
+                            penalized = FALSE) {
+  unstructured <- K * n_features * (n_features + 1L) / 2L
+  if (!.geometry_df_enabled() || isTRUE(penalized) || is.null(model_name) ||
+      !is.character(model_name) || length(model_name) != 1L) {
+    return(unstructured)
+  }
+  # The unpenalized omics M-step is mclust::mstep() under the geometry named by
+  # init_omic.data.model -- BIC-selected by default -- which usually has far
+  # fewer free covariance parameters than an unconstrained VVV fit: e.g. 25
+  # rather than 30 for M = 5, K = 2 under "EEV", and 1 rather than 30 under
+  # "EII", which automatic selection often prefers at higher dimension.  Charging the VVV count
+  # inflates BIC, biases K selection towards smaller K, and (within one
+  # penalty grid) favours penalized candidates, which really do estimate
+  # unstructured/glasso covariances.  Opt-in, because correcting it changes
+  # every printed BIC and therefore any previously reported tuning result.
+  n <- try(mclust::nVarParams(modelName = model_name, d = n_features, G = K),
+           silent = TRUE)
+  if (inherits(n, "try-error") || !is.numeric(n) || length(n) != 1L ||
+      !is.finite(n)) {
+    return(unstructured)
+  }
+  as.numeric(n)
 }
+
+
+#' Whether geometry-aware covariance df counting is enabled
+#'
+#' Off by default so published BIC values reproduce exactly. Enable with
+#' \code{options(LUCIDus.geometry_df = TRUE)}, or per call via
+#' \code{summary(fit, geometry_df = TRUE)}.
+#'
+#' @return \code{TRUE} or \code{FALSE}.
+#' @noRd
+.geometry_df_enabled <- function() {
+  isTRUE(getOption("LUCIDus.geometry_df", FALSE))
+}
+#' One line describing what a printed BIC is, and is not, comparable to
+#'
+#' The BIC's basis is a documented set of choices (see \code{\link{tune_lucid}}'s
+#' "Parameter counting and BIC caveats"), but a bare number in printed output
+#' invites the one comparison it does not support -- across
+#' \code{lucid_model}, whose parameter counts cover different model families
+#' entirely. Stating the basis where the number is printed is cheaper than
+#' expecting the caveats to be read.
+#'
+#' @param object A fitted model.
+#' @param serial Whether this is a serial fit, whose BIC is the Eq 26 sum of
+#'   its stages' own BICs rather than a single Eq 13/18 value.
+#' @return A single string.
+#' @noRd
+.bic_basis <- function(object, serial = FALSE) {
+  penalized <- .fit_was_penalized(object)
+  # Eq 18 rather than Eq 13 is about what the COUNT contains: a df credit per
+  # deselected variable.  That is keyed off the selection record, not off
+  # $Rho_fit -- lucid() refits the survivors unpenalized, so a selected fit has
+  # Rho_fit == 0 while its count still carries the Eq 18 credit.
+  credited <- local({
+    sel <- object$selection
+    masks <- if (!is.null(sel)) {
+      list(sel$selectG, sel$selectZ)
+    } else {
+      list(object$select$selectG, object$select$selectZ)
+    }
+    flat <- unlist(masks, use.names = FALSE)
+    length(flat) > 0L && any(!flat, na.rm = TRUE)
+  })
+  eq <- if (serial) {
+    "Eq 26 (sum over stages)"
+  } else if (credited) {
+    "Eq 18 (one df credited per deselected variable)"
+  } else {
+    "Eq 13"
+  }
+  cov_basis <- if (penalized) {
+    "unstructured covariance count"
+  } else if (.geometry_df_enabled()) {
+    mn <- object$init_omic.data.model
+    paste0("geometry-aware covariance count",
+           if (is.character(mn) && length(mn) == 1L) paste0(" (", mn, ")") else "")
+  } else {
+    "unstructured covariance count"
+  }
+  paste0(eq, ", ", cov_basis, "; not comparable across lucid_model")
+}
+
+
+#' Print the BIC basis line, when one was recorded
+#'
+#' @param x A summary object.
+#' @return Invisibly \code{NULL}; called for its \code{cat()} side effect.
+#' @noRd
+.cat_bic_basis <- function(x) {
+  b <- x$model_fit$bic_basis
+  if (is.null(b) || !nzchar(b)) return(invisible(NULL))
+  cat(sprintf("    basis: %s\n", b))
+  invisible(NULL)
+}
+
+
+#' Degenerate-selection state for a summary object
+#'
+#' A degenerate selection is one where the penalty retained too little to fit,
+#' so \code{refit_on_selected()} refit on the whole block. The recorded mask
+#' then describes the penalty's outcome rather than the fitted model, which on
+#' its own reads as "nothing was selected" for a model that used everything --
+#' so \code{summary()} has to say it out loud.
+#'
+#' @param object A fitted model.
+#' @return \code{NULL} when nothing was degenerate, else a list with
+#'   \code{G}, \code{Z}, \code{ceiling_G} and the per-block \code{Z_blocks}.
+#' @noRd
+.selection_degenerate <- function(object) {
+  sel <- object$selection
+  if (is.null(sel)) return(NULL)
+  g <- isTRUE(sel$degenerate_G)
+  zb <- sel$degenerate_Z_blocks
+  z <- if (!is.null(zb)) {
+    any(unlist(zb, use.names = FALSE), na.rm = TRUE)
+  } else {
+    isTRUE(sel$degenerate_Z)
+  }
+  if (!g && !z) return(NULL)
+  list(G = g, Z = z, ceiling_G = sel$ceiling_G, Z_blocks = zb)
+}
+
+
+#' Name the omics blocks that were degenerate
+#'
+#' @param zb The per-block record, mirroring \code{selectZ}'s shape.
+#' @return A comma-separated label, or "" when it cannot be narrowed.
+#' @noRd
+.degenerate_block_labels <- function(zb) {
+  if (is.null(zb) || !is.list(zb)) return("")
+  nms <- names(zb)
+  labs <- character(0)
+  for (i in seq_along(zb)) {
+    outer <- if (!is.null(nms) && nzchar(nms[i])) nms[i] else paste("block", i)
+    el <- zb[[i]]
+    if (is.list(el)) {
+      for (j in seq_along(el)) {
+        if (isTRUE(el[[j]])) labs <- c(labs, paste0(outer, " layer ", j))
+      }
+    } else if (isTRUE(el)) {
+      labs <- c(labs, outer)
+    }
+  }
+  paste(labs, collapse = ", ")
+}
+
+
+#' Print the degenerate-selection note, if there is one
+#'
+#' @param d Output of \code{.selection_degenerate()}.
+#' @return Invisibly \code{NULL}; called for its \code{cat()} side effect.
+#' @noRd
+.cat_degenerate_note <- function(d) {
+  if (is.null(d)) return(invisible(NULL))
+  if (isTRUE(d$G)) {
+    ceil <- if (length(d$ceiling_G) == 1L && is.finite(d$ceiling_G)) {
+      sprintf(" (the largest Rho_G that retains anything here is about %s)",
+              format(signif(d$ceiling_G, 3)))
+    } else {
+      ""
+    }
+    cat("  ! G selection was DEGENERATE: too few exposures survived the
+")
+    cat(sprintf("    penalty, so the model was refit on ALL of them%s.
+", ceil))
+  }
+  if (isTRUE(d$Z)) {
+    where <- .degenerate_block_labels(d$Z_blocks)
+    cat(sprintf("  ! Z selection was DEGENERATE%s: too few omics features
+",
+                if (nzchar(where)) paste0(" in ", where) else ""))
+    cat("    survived the penalty, so those blocks were refit on ALL of them.
+")
+  }
+  cat("    The counts above describe the penalty, not the fitted model.
+")
+  invisible(NULL)
+}
+
+
+
+#' Prefer the original-feature-space selection record for reporting
+#'
+#' \code{summary()}'s feature-selection overview reads the fit's own
+#' \code{select}, which after \code{lucid()}'s refit describes the reduced
+#' dimensions and is all \code{TRUE} -- so the overview said "10/10 selected"
+#' on a fit that had dropped six exposures. \code{$selection} holds the honest
+#' record, in the space the user supplied. Returns the mask to report plus the
+#' names that go with it.
+#'
+#' @param object A fitted LUCID model.
+#' @param which "G" or "Z".
+#' @param fallback_mask,fallback_names What to report when \code{$selection}
+#'   is absent (an \code{estimate_lucid()} fit, which is never refit).
+#' @return A list with \code{mask}, \code{names} and \code{degenerate}.
+#' @noRd
+.reportable_selection <- function(object, which = c("G", "Z"),
+                                  fallback_mask, fallback_names) {
+  which <- match.arg(which)
+  sel <- object$selection
+  key <- if (which == "G") "selectG" else "selectZ"
+  if (is.null(sel) || is.null(sel[[key]])) {
+    return(list(mask = fallback_mask, names = fallback_names,
+                degenerate = FALSE))
+  }
+  m <- sel[[key]]
+  # Only the flat (early) shape is reportable as one table here; a parallel or
+  # serial selectZ is a list and is reported per layer/stage elsewhere.
+  if (is.list(m)) {
+    return(list(mask = fallback_mask, names = fallback_names,
+                degenerate = FALSE))
+  }
+  nm <- names(m)
+  if (is.null(nm)) {
+    nm <- if (which == "G") sel$Gnames else sel$Znames
+  }
+  list(mask = as.logical(m), names = nm,
+       degenerate = isTRUE(sel[[paste0("degenerate_", which)]]))
+}
+
+
+#' Whether a fit's returned estimates were produced under a penalty
+#'
+#' Reads \code{$Rho_fit} where present (the penalties the returned estimates
+#' were actually produced under, which is 0 after \code{lucid()}'s refit on
+#' the selected features) and falls back to \code{$Rho}. Used only to decide
+#' whether the covariance came from \code{mclust} under a geometry
+#' constraint or from \code{glasso}.
+#'
+#' @param object A fitted LUCID model.
+#' @return \code{TRUE} if any penalty was in force.
+#' @noRd
+.fit_was_penalized <- function(object) {
+  rho <- if (!is.null(object$Rho_fit)) object$Rho_fit else object$Rho
+  if (is.null(rho)) return(FALSE)
+  v <- suppressWarnings(as.numeric(unlist(rho)))
+  any(is.finite(v) & v != 0)
+}
+
 
 #' Effective number of parameters for the early model (Eqs 13, 18)
 #'
@@ -161,7 +502,11 @@ early_npars <- function(object) {
   n_z_total <- ncol(object$Z)
 
   D <- (n_exposure + n_cog + 1L) * (K - 1L) +
-    K * n_z_total + covariance_npars(n_z_total, K) + outcome_npars(object)
+    K * n_z_total +
+    covariance_npars(n_z_total, K,
+                     model_name = object$init_omic.data.model,
+                     penalized = .fit_was_penalized(object)) +
+    outcome_npars(object)
 
   DG <- if (is.null(selected_g)) 0L else sum(!selected_g)
   DZ <- if (is.null(selected_z)) 0L else sum(!selected_z)
@@ -191,8 +536,15 @@ parallel_npars <- function(object) {
     if (is.null(x)) return(0)
     sum(!.selectZ_feature_mask(x))
   }, numeric(1))
+  mn <- object$init_omic.data.model
+  pen <- .fit_was_penalized(object)
+  cov_pars <- vapply(seq_along(K), function(i) {
+    covariance_npars(n_z_total[i], K[i],
+                     model_name = if (length(mn) >= i) mn[i] else mn[1],
+                     penalized = pen)
+  }, numeric(1))
   D <- sum((n_exposure + n_cog + 1L) * (K - 1L)) +
-    sum(K * n_z_total + covariance_npars(n_z_total, K)) + outcome_npars(object)
+    sum(K * n_z_total) + sum(cov_pars) + outcome_npars(object)
   D - sum(DG) - sum(DZ)
 }
 
@@ -201,6 +553,12 @@ parallel_npars <- function(object) {
 #' @export
 summary.early_lucid <- function(object, ...) {
   args <- list(...)
+  # Per-call override of the geometry-aware covariance df counting (otherwise
+  # controlled by options(LUCIDus.geometry_df = )); see covariance_npars().
+  if (!is.null(args$geometry_df)) {
+    .old_opt <- options(LUCIDus.geometry_df = isTRUE(args$geometry_df))
+    on.exit(options(.old_opt), add = TRUE)
+  }
   auto_print <- if (is.null(args$auto_print)) TRUE else isTRUE(args$auto_print)
   
   # Extract feature selection results
@@ -220,28 +578,33 @@ summary.early_lucid <- function(object, ...) {
   # Prepare feature selection summary
   feature_summary <- list()
   
-  # G features summary
-  if(!is.null(selectG)) {
-    # Ensure lengths match by taking the shorter length
-    n_features <- min(length(object$var.names$Gnames), length(selectG))
+  # G features summary, in the ORIGINAL feature space when the fit records one
+  # (see .reportable_selection(): after lucid()'s refit the fit's own selectG
+  # is all TRUE over the reduced set, so reporting it claimed nothing was
+  # dropped on exactly the fits where something was).
+  rep_g <- .reportable_selection(object, "G", selectG, object$var.names$Gnames)
+  if(!is.null(rep_g$mask)) {
+    n_features <- min(length(rep_g$names), length(rep_g$mask))
     G_features <- data.frame(
-      Feature = object$var.names$Gnames[1:n_features],
-      Selected = selectG[1:n_features],
+      Feature = rep_g$names[1:n_features],
+      Selected = rep_g$mask[1:n_features],
       row.names = NULL
     )
     feature_summary$G <- G_features
+    if (rep_g$degenerate) attr(feature_summary$G, "degenerate") <- TRUE
   }
   
-  # Z features summary
-  if(!is.null(selectZ)) {
-    # Ensure lengths match
-    n_features <- min(length(object$var.names$Znames), length(selectZ))
+  # Z features summary, likewise in the original feature space where recorded.
+  rep_z <- .reportable_selection(object, "Z", selectZ, object$var.names$Znames)
+  if(!is.null(rep_z$mask)) {
+    n_features <- min(length(rep_z$names), length(rep_z$mask))
     Z_features <- data.frame(
-      Feature = object$var.names$Znames[1:n_features],
-      Selected = selectZ[1:n_features],
+      Feature = rep_z$names[1:n_features],
+      Selected = rep_z$mask[1:n_features],
       row.names = NULL
     )
     feature_summary$Z <- Z_features
+    if (rep_z$degenerate) attr(feature_summary$Z, "degenerate") <- TRUE
   }
   
   # Prepare regularization summary if available
@@ -267,16 +630,21 @@ summary.early_lucid <- function(object, ...) {
       )
     ),
     feature_selection = feature_summary,
+    selection_degenerate = .selection_degenerate(object),
     regularization = reg_summary,
     model_fit = list(
       BIC = BIC,
       loglik = object$likelihood,
-      n_parameters = npars
+      n_parameters = npars,
+      bic_basis = .bic_basis(object)
     ),
     parameters = list(
       beta = object$res_Beta[, c(TRUE, selectG,
         rep(TRUE, max(0L, ncol(object$res_Beta) - length(selectG) - 1L))), drop = FALSE],
-      mu = object$res_Mu[, selectZ],
+      # drop = FALSE: with a single retained feature this would otherwise
+      # collapse to a vector and print.sumlucid_early()'s t() would turn it
+      # into a 1 x K matrix with the feature name lost.
+      mu = object$res_Mu[, selectZ, drop = FALSE],
       gamma = object$res_Gamma
     ),
     boot.se = args$boot.se,
@@ -311,6 +679,12 @@ summary.early_lucid <- function(object, ...) {
 #' @export
 summary.lucid_parallel <- function(object, ...) {
   args <- list(...)
+  # Per-call override of the geometry-aware covariance df counting (otherwise
+  # controlled by options(LUCIDus.geometry_df = )); see covariance_npars().
+  if (!is.null(args$geometry_df)) {
+    .old_opt <- options(LUCIDus.geometry_df = isTRUE(args$geometry_df))
+    on.exit(options(.old_opt), add = TRUE)
+  }
   auto_print <- if (is.null(args$auto_print)) TRUE else isTRUE(args$auto_print)
   # Get dimensions and parameters
   K <- object$K
@@ -433,11 +807,13 @@ summary.lucid_parallel <- function(object, ...) {
       )
     ),
     feature_selection = feature_summary,
+    selection_degenerate = .selection_degenerate(object),
     regularization = reg_summary,
     model_fit = list(
       BIC = BIC,
       loglik = object$likelihood,
-      n_parameters = npars
+      n_parameters = npars,
+      bic_basis = .bic_basis(object)
     ),
     parameters = list(
       beta = object$res_Beta,
@@ -489,6 +865,12 @@ summary.lucid_parallel <- function(object, ...) {
 #' @export
 summary.lucid_serial <- function(object, ...){
     args <- list(...)
+    # Per-call override of the geometry-aware covariance df counting (otherwise
+    # controlled by options(LUCIDus.geometry_df = )); see covariance_npars().
+    if (!is.null(args$geometry_df)) {
+      .old_opt <- options(LUCIDus.geometry_df = isTRUE(args$geometry_df))
+      on.exit(options(.old_opt), add = TRUE)
+    }
     auto_print <- if (is.null(args$auto_print)) TRUE else isTRUE(args$auto_print)
     stage_boot <- NULL
     if (!is.null(args$boot.se)) {
@@ -509,12 +891,23 @@ summary.lucid_serial <- function(object, ...){
     transition_labels <- vector(mode = "list", length = n_submodels)
     transition_prev_stage_type <- rep(NA_character_, n_submodels)
 
+    # The confidence level lives on the top-level boot_lucid() result, not on
+    # the per-stage sub-lists, so carry it down -- otherwise a serial CI table
+    # cannot say what level it is reporting.
+    boot_conf <- if (is.list(args$boot.se)) args$boot.se$conf else NULL
     for (i in seq_len(n_submodels)) {
       boot_i <- NULL
       if (!is.null(stage_boot) && length(stage_boot) >= i) {
         boot_i <- stage_boot[[i]]
+        if (is.list(boot_i)) {
+          if (is.null(boot_i$conf)) boot_i$conf <- boot_conf
+          attr(boot_i, "suppress_note") <- TRUE
+        }
       }
       stage_summary[[i]] <- summary_lucid(submodels[[i]], boot.se = boot_i)
+      # As with the bootstrap note: the whole-model basis is printed once by
+      # print.sumlucid_serial(), so the per-stage printers must not repeat it.
+      stage_summary[[i]]$model_fit$bic_basis <- NULL
       stage_type[i] <- if (inherits(submodels[[i]], "early_lucid")) {
         "early"
       } else if (inherits(submodels[[i]], "lucid_parallel")) {
@@ -549,7 +942,11 @@ summary.lucid_serial <- function(object, ...){
     }
 
     transition_labels[[1]] <- character(0)
-    for (i in seq.int(2, n_submodels)) {
+    # seq_len(n - 1) + 1, not seq.int(2, n): with a single stage the latter is
+    # c(2, 1), so the loop runs with i = 2 and dereferences submodels[[0]] --
+    # `summary()` on a one-stage serial fit died with "attempt to select less
+    # than one element".  A one-stage model simply has no transitions.
+    for (i in seq_len(max(0L, n_submodels - 1L)) + 1L) {
       transition_labels[[i]] <- build_transition_labels(submodels[[i - 1]], i - 1)
       transition_prev_stage_type[i] <- stage_type[i - 1]
     }
@@ -574,13 +971,23 @@ summary.lucid_serial <- function(object, ...){
         n_observations = object$N,
         n_stages = n_submodels,
         stage_type = stage_type,
-        stage_K = stage_K
+        stage_K = stage_K,
+        # `K` as well as `stage_K`, so summary(fit)$model_info$K resolves for
+        # every model type (it was NULL for serial alone, which defeated the
+        # point of making these accessors uniform).  A serial model has one K
+        # per stage, so K is the stage list.
+        K = stage_K
       ),
       model_fit = list(
         BIC = BIC,
-        loglik = loglik
+        loglik = loglik,
+        # Present for early and parallel; a serial fit reported no parameter
+        # count at all, even though cal_bic_serial() needs one to exist.
+        n_parameters = cal_npars_serial(object),
+        bic_basis = .bic_basis(object, serial = TRUE)
       ),
       regularization = reg_summary,
+      selection_degenerate = .selection_degenerate(object),
       missing_data = object$missing_summary,
       stage_summary = stage_summary,
       transition = list(
@@ -660,8 +1067,14 @@ summary_lucid_auxi <- function(object, boot.se = NULL){
     gamma <- object$res_Gamma$beta
     npars <- early_npars(object)
     BIC <- -2 * object$likelihood + npars * log(nrow(object$inclusion.p))
-    results <- list(beta = object$res_Beta[, c(TRUE, s1)],
-                    mu = object$res_Mu[, s2],
+    # Same padded index summary.early_lucid() builds: res_Beta has
+    # 1 + dimG + dimCoG columns while s1 covers only the exposures, so the
+    # bare c(TRUE, s1) index was shorter than the matrix and R RECYCLED it,
+    # silently keeping the wrong columns whenever CoG was present.
+    beta_idx <- c(TRUE, s1,
+                  rep(TRUE, max(0L, ncol(object$res_Beta) - length(s1) - 1L)))
+    results <- list(beta = object$res_Beta[, beta_idx, drop = FALSE],
+                    mu = object$res_Mu[, s2, drop = FALSE],
                     gamma = object$res_Gamma,
                     family = object$family,
                     K = K,
@@ -672,7 +1085,6 @@ summary_lucid_auxi <- function(object, boot.se = NULL){
     return(results)
   }
   if (inherits(object, "lucid_parallel")){
-    ##not having regularity yet, to be added
     s1 <- object$select$selectG
     s2 <- object$select$selectZ
     nG <- sum(s1)
@@ -689,8 +1101,7 @@ summary_lucid_auxi <- function(object, boot.se = NULL){
                     K = K,
                     BIC = BIC,
                     loglik = object$likelihood,
-                    #BOOT.SE IS NULL FOR NOW
-                    boot.se = NULL
+                    boot.se = boot.se
     )
     class(results) <- "sumlucid_parallel"
     return(results)
@@ -775,11 +1186,13 @@ print.sumlucid_early <- function(x, ...) {
     cat(sprintf("  Z features selected    : %d / %d (%.1f%%)\n",
                 z_selected, z_total, 100 * z_prop))
   }
+  .cat_degenerate_note(x$selection_degenerate)
   cat("\n")
 
   cat("Model fit statistics\n")
   cat(sprintf("  Log-likelihood         : %.2f\n", x$model_fit$loglik))
   cat(sprintf("  BIC                    : %.2f\n", x$model_fit$BIC))
+  .cat_bic_basis(x)
   cat(sprintf("  Number of parameters   : %d\n", x$model_fit$n_parameters))
 
   if(!is.null(x$regularization)) {
@@ -790,9 +1203,9 @@ print.sumlucid_early <- function(x, ...) {
   }
 
   cat("\nDetailed parameter estimates\n")
+  .cat_boot_note(x$boot.se)
   K <- x$model_info$K
   beta <- as.data.frame(x$parameters$beta)
-  dim1 <- ncol(beta) - 1
   z.mean <- as.data.frame(t(x$parameters$mu))
   
   y <- switch(x$model_info$family, 
@@ -974,11 +1387,13 @@ print.sumlucid_parallel <- function(x, ...) {
       cat(sprintf("    Layer %d multi-cluster: %d\n", i, n_multi))
     }
   }
+  .cat_degenerate_note(x$selection_degenerate)
   cat("\n")
 
   cat("Model fit statistics\n")
   cat(sprintf("  Log-likelihood         : %.2f\n", x$model_fit$loglik))
   cat(sprintf("  BIC                    : %.2f\n", x$model_fit$BIC))
+  .cat_bic_basis(x)
   cat(sprintf("  Number of parameters   : %d\n", x$model_fit$n_parameters))
 
   if(!is.null(x$regularization)) {
@@ -989,6 +1404,7 @@ print.sumlucid_parallel <- function(x, ...) {
   }
 
   cat("\nDetailed parameter estimates\n")
+  .cat_boot_note(x$boot.se)
 
   # (1) Y model
   se_gamma <- NULL
@@ -1263,10 +1679,16 @@ print.sumlucid_serial <- function(x, ...){
     cat("Model fit statistics\n")
     cat(sprintf("  Log-likelihood         : %.2f\n", x$model_fit$loglik))
     cat(sprintf("  BIC                    : %.2f\n", x$model_fit$BIC))
+  .cat_bic_basis(x)
+    if (!is.null(x$model_fit$n_parameters) && is.finite(x$model_fit$n_parameters)) {
+      # Printed by the early and parallel summaries; the serial one omitted it.
+      cat(sprintf("  Number of parameters   : %g\n", x$model_fit$n_parameters))
+    }
   } else {
     cat("Model fit statistics\n")
     cat(sprintf("  Log-likelihood         : %.2f\n", x$loglik))
     cat(sprintf("  BIC                    : %.2f\n", x$BIC))
+    .cat_bic_basis(x)
   }
 
   if(!is.null(x$regularization)) {
@@ -1275,9 +1697,16 @@ print.sumlucid_serial <- function(x, ...){
     cat(sprintf("  Rho_Z_Mu               : %.3f\n", x$regularization$Rho_Z_Mu))
     cat(sprintf("  Rho_Z_Cov              : %.3f\n", x$regularization$Rho_Z_Cov))
   }
+  # A serial summary prints no selection overview, so the note goes with the
+  # penalties it is about.
+  .cat_degenerate_note(x$selection_degenerate)
   cat("\n")
 
   cat("Stage-wise detailed parameter estimates\n")
+  # Once for the whole model: the per-stage printers have the note suppressed
+  # (see .cat_boot_note()), since a six-stage summary would otherwise repeat
+  # the same four lines six times.
+  .cat_boot_note(x$boot.se)
   sum_list <- if(!is.null(x$stage_summary)) x$stage_summary else x$summary.list
   for (i in seq_along(sum_list)) {
     stage_label <- if(!is.null(x$model_info$stage_type)) x$model_info$stage_type[i] else class(sum_list[[i]])[1]
@@ -1320,8 +1749,13 @@ f.normal.early <- function(x, K, se){
         nm <- paste0("param", seq_len(n_par))
       }
     }
+    # A serial model's final stage prefixes its outcome coefficients with "Y."
+    # (extract_early_stage_vector), so strip that before the LC -> cluster map;
+    # otherwise a serial + normal fit prints "Y.LC2" under boot.se = and
+    # "cluster2" without it.  f.binary.early does the same (commit 2b6f373).
+    nm <- sub("^Y\\.", "", nm)
     nm <- gsub("^LC([0-9]+)$", "cluster\\1", nm)
-    nm[nm %in% c("Intercept")] <- "(Intercept)"
+    nm[tolower(nm) %in% c("intercept")] <- "(Intercept)"
     nm
   }
 
@@ -1341,6 +1775,32 @@ f.normal.early <- function(x, K, se){
     y <- data.frame(Gamma = beta, row.names = rn, check.names = FALSE)
   }
   print(.append_significance(y))
+  # The residual SDs are estimated parameters -- the BIC charges one per
+  # cluster (outcome_npars()) -- and were never shown anywhere, so a reader
+  # could not see the within-cluster outcome spread the cluster means sit in.
+  .cat_residual_sd(x$sigma, "cluster")
+}
+
+
+#' Print the residual standard deviation(s) of a continuous outcome
+#'
+#' @param sigma The estimated residual SD(s), or \code{NULL}.
+#' @param kind "cluster" (one per cluster, the early model) or "shared" (one
+#'   for the whole outcome model, the parallel model).
+#' @return Invisibly \code{NULL}; called for its \code{cat()} side effect.
+#' @noRd
+.cat_residual_sd <- function(sigma, kind = c("cluster", "shared")) {
+  kind <- match.arg(kind)
+  v <- suppressWarnings(as.numeric(unlist(sigma)))
+  v <- v[is.finite(v)]
+  if (!length(v)) return(invisible(NULL))
+  if (kind == "cluster" && length(v) > 1L) {
+    cat(sprintf("    Residual SD by cluster : %s\n",
+                paste(sprintf("%.4f", v), collapse = ", ")))
+  } else {
+    cat(sprintf("    Residual SD            : %.4f\n", v[1]))
+  }
+  invisible(NULL)
 }
 
 
@@ -1397,6 +1857,10 @@ f.binary.early <- function(x, K, se){
   df <- as.data.frame(df, check.names = FALSE)
   est_col <- if ("estimate" %in% names(df)) "estimate" else
     if ("gamma" %in% names(df)) "gamma" else if ("Gamma" %in% names(df)) "Gamma" else names(df)[1]
+  # NOTE on the intercept row: exp() of an intercept is the BASELINE ODDS for
+  # the reference cluster, not an odds ratio.  It is kept in the same column
+  # because the column is the elementwise exp() of the coefficient scale; the
+  # printed header says so.
   or <- data.frame(OR = exp(df[[est_col]]), check.names = FALSE)
   if ("norm_lower" %in% names(df)) or$OR_lower <- exp(df[["norm_lower"]])
   if ("norm_upper" %in% names(df)) or$OR_upper <- exp(df[["norm_upper"]])
@@ -1485,6 +1949,10 @@ f.normal.parallel <- function(x, K, se){
     rownames(gamma) <- normalize_parallel_y_names(names(coef_vec), K)
   }
   print(.append_significance(gamma))
+  # One shared residual SD here, unlike the early model's one per cluster
+  # (fit_parallel_outcome() vs fit_early_outcome()) -- which is also why the
+  # two model types' BICs are not directly comparable.
+  .cat_residual_sd(x$Gamma$sd, "shared")
 }
 
 
@@ -1506,11 +1974,18 @@ f.binary.parallel <- function(x, K, se){
     print(.append_significance(gamma))
   } else {
     cat("(1) Y (binary outcome): log odds / log OR (coefficient scale) with bootstrap interval, and the odds ratio (exp of each column). `sig` marks intervals excluding the null.\n")
-    se_df <- as.data.frame(se)
-    rownames(se_df) <- normalize_parallel_y_names(rownames(se_df), K)
-    idx <- match(rownames(gamma), rownames(se_df))
-    se_df <- se_df[idx, , drop = FALSE]
-    gamma <- cbind(gamma, se_df[, setdiff(colnames(se_df), "estimate"), drop = FALSE])
+    # Consume the bootstrap CI table whole, as f.binary.early and
+    # f.normal.parallel already do.  Taking only the BOUNDS from `se` and the
+    # point estimate from the model mixed two sources: the printed estimate and
+    # the interval around it could come from different fits, and any row whose
+    # name failed to match silently became an all-NA line.  boot_lucid() now
+    # guarantees `estimate` is the supplied model's own coefficient (see
+    # assert_boot_t0()), so one source suffices.
+    gamma <- as.data.frame(se)
+    rownames(gamma) <- normalize_parallel_y_names(rownames(gamma), K)
+    if (ncol(gamma) >= 1 && identical(colnames(gamma)[1], "estimate")) {
+      colnames(gamma)[1] <- "gamma"
+    }
     print(.with_or_columns(.append_significance(gamma)))
   }
 }
@@ -1523,7 +1998,6 @@ f.binary.parallel <- function(x, K, se){
 #' @return The scalar BIC.
 #' @noRd
 cal_bic_parallel <- function(object) {
-  ##not having regularity yet, to be added
   s1 <- object$select$selectG
   s2 <- object$select$selectZ
   nG <- if (is.list(s1)) sum(sapply(s1, sum)) else sum(s1)
@@ -1534,6 +2008,26 @@ cal_bic_parallel <- function(object) {
 
   return(BIC)
 }
+
+#' Effective number of parameters for a serial-model fit
+#'
+#' The sum of each stage's own parameter count, matching
+#' \code{\link{cal_bic_serial}}'s treatment of the serial log-likelihood and
+#' BIC as sums over independent stages (Eq 26). Upstream stages are
+#' unsupervised, so their outcome blocks contribute nothing.
+#'
+#' @param object A fitted \code{lucid_serial} object.
+#' @return The scalar parameter count.
+#' @noRd
+cal_npars_serial <- function(object) {
+  subs <- object$submodel
+  if (is.null(subs) || !length(subs)) return(NA_integer_)
+  sum(vapply(subs, function(sm) {
+    n <- if (inherits(sm, "lucid_parallel")) parallel_npars(sm) else early_npars(sm)
+    as.numeric(n)
+  }, numeric(1)))
+}
+
 
 #' BIC for a serial-model fit: the sum of each submodel's own BIC
 #'

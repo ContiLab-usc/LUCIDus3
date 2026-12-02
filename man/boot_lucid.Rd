@@ -15,7 +15,16 @@ boot_lucid(
   conf = 0.95,
   R = 100,
   verbose = FALSE,
-  min_valid = 2L
+  min_valid = 2L,
+  parallel = c("no", "multicore", "snow"),
+  ncpus = 1L,
+  cl = NULL,
+  boot_init = c("reference", "default"),
+  boot_n_starts = 0L,
+  switch_tol = 1,
+  boot_indices = NULL,
+  ncores = NULL,
+  drop_unstable = FALSE
 )
 }
 \arguments{
@@ -45,10 +54,24 @@ into dummy variables.}
 between latent cluster and the outcome. A numeric vector, matrix or data frame.
 Categorical variable should be transformed into dummy variables.}
 
-\item{model}{A LUCID model fitted by \code{estimate_lucid}.
-If the fitted model uses nonzero penalties, \code{boot_lucid} will
-automatically refit a zero-penalty model as fallback because bootstrap
-inference is only supported for \code{Rho_G = Rho_Z_Mu = Rho_Z_Cov = 0}.}
+\item{model}{A LUCID model fitted by \code{\link{lucid}} or
+\code{\link{estimate_lucid}}.
+
+Bootstrap inference is only defined for an unpenalized fit, because a
+penalized fit's selection can differ from resample to resample. Which
+penalty counts is \code{model$Rho_fit} -- the penalty the returned
+estimates were actually produced under -- not \code{model$Rho}, which
+reports the penalty that was \emph{tuned}. A \code{\link{lucid}} fit made
+with a penalty has already been refit unpenalized on the surviving
+features, so it bootstraps directly; the data is narrowed to those features
+automatically (from \code{model$selection}) so every replicate matches the
+point estimates. A genuinely penalized fit -- \code{estimate_lucid()}
+output with a nonzero penalty -- still triggers a warning and a
+zero-penalty refit.
+
+For a binary outcome fit with \code{outcome_penalty = "firth"}, every
+bootstrap replicate is refit the same way automatically -- there is
+nothing extra to pass here.}
 
 \item{conf}{A numeric scalar between 0 and 1 to specify confidence level(s)
 of the required interval(s).}
@@ -65,26 +88,114 @@ mathematical floor. Replicates that fail are counted and warned about, and a
 small number of replicates raises a warning that the limits are unstable, but
 neither suppresses the limits; only fewer than \code{min_valid} surviving
 replicates yields NA limits.}
+
+\item{parallel}{Type of parallelism for the bootstrap replicates:
+\code{"no"} (default, sequential), \code{"multicore"} (fork-based, not
+available on Windows), or \code{"snow"} (socket cluster, all platforms).
+Each replicate is a full LUCID refit, so replicates are embarrassingly
+parallel and wall time drops roughly \code{ncpus}-fold. Every replicate's
+seed is drawn before the replicates run, so the result is the same for any
+degree of parallelism.}
+
+\item{ncpus}{Number of worker processes to use when \code{parallel != "no"}.
+Default 1. A value at or below the number of physical cores is usually best.}
+
+\item{cl}{Optional \code{parallel} cluster object to reuse for
+\code{parallel = "snow"}. When \code{NULL} (default) and \code{parallel =
+"snow"}, a local \code{PSOCK} cluster of \code{ncpus} workers is created,
+has \pkg{LUCIDus} loaded on it, and is shut down before returning. Ignored
+for \code{"no"} and \code{"multicore"}.}
+
+\item{boot_init}{How each replicate is initialized. \code{"reference"}
+(default) warm-starts it from \code{model} (see \code{init_model} in
+\code{\link{estimate_lucid}}), so the replicate re-estimates the solution
+being reported rather than possibly converging to a different local
+optimum. \code{"default"} refits from the model's own initialization
+(\code{init_par}), as LUCIDus 3.3.0 did.}
+
+\item{boot_n_starts}{Number of additional random starts per replicate
+(default 0). A random start replaces the primary fit only if its
+log-likelihood is higher by more than \code{switch_tol}; each such
+replacement is counted as a mode switch in \code{stability}.}
+
+\item{switch_tol}{Log-likelihood margin required for a random start to
+replace the primary fit (default 1).}
+
+\item{boot_indices}{Optional list of row-index vectors, one per replicate,
+to use these exact resamples (for example the same resamples for several
+outcomes). When given, \code{R} is ignored.}
+
+\item{ncores}{Shorthand for forked parallelism: \code{ncores = n} is
+\code{parallel = "multicore", ncpus = n}.}
+
+\item{drop_unstable}{If \code{TRUE}, replicates whose cluster assignment
+agrees poorly with the model's in any stage or layer (adjusted Rand index
+below 0.5) are excluded from the intervals. Default \code{FALSE}; inspect
+\code{stability} first.}
 }
 \value{
 A list containing:
-\item{beta}{Bootstrap CI table(s) for G-to-X effects. For
-\code{lucid_model = "parallel"}, this is a list by omics layer and includes
-the multinomial intercept plus exposures in \code{G} (not \code{CoG}).}
-\item{mu}{Bootstrap CI table(s) for cluster-specific means of omics features.
-For \code{lucid_model = "parallel"}, this is a list by omics layer.}
-\item{gamma}{Bootstrap CI table for X-to-Y parameters.}
-\item{stage}{For \code{lucid_model = "serial"}, a list of stage-wise CI tables
-(each stage contains \code{beta}, \code{mu}, and \code{gamma} for the final stage only).}
-\item{bootstrap}{The \code{boot} object returned by \code{boot::boot}.}
+\item{beta}{Bootstrap CI table(s) for G-to-X effects (\code{"early"} and
+\code{"parallel"} only). For \code{lucid_model = "parallel"}, a list by
+omics layer; includes the multinomial intercept and any \code{CoG}
+covariate rows, so the table has the same rows as \code{summary(fit)}.}
+\item{mu}{Bootstrap CI table(s) for cluster-specific omics means
+(\code{"early"} and \code{"parallel"} only). For
+\code{lucid_model = "parallel"}, a list by omics layer.}
+\item{gamma}{Bootstrap CI table for X-to-Y parameters (\code{"early"} and
+\code{"parallel"} only).}
+\item{stage}{For \code{lucid_model = "serial"} \emph{only}, a list of
+stage-wise CI tables, each with \code{beta}, \code{mu}, and -- for the
+final stage -- \code{gamma}. A serial result does \emph{not} carry
+top-level \code{beta}/\code{mu}/\code{gamma}.}
+\item{bootstrap}{A \code{boot} object: \code{t0} (the supplied model's
+estimates), \code{t} (one row per replicate), \code{R}, plus
+\code{indices} (the resamples) and \code{diagnostics} (per replicate).}
+\item{stability}{Cluster stability across replicates: \code{units} (per
+stage and layer, the mean and median adjusted Rand index of the replicate's
+cluster assignment against the model's for the same subjects, the share
+below 0.5, and the cluster-size distribution), \code{replicates} (per
+replicate: valid, converged, mode switch, separation, minimum ARI) and
+\code{mode_switch_rate}. Use \code{\link{boot_lucid_table}} for a tidy
+table of estimates and intervals.}
+\item{conf}{The confidence level used, so \code{summary()} can label the
+interval it prints.}
+\item{boot_status}{Replicate accounting: \code{R}, \code{n_valid},
+\code{n_valid_par} (finite replicates per parameter) and
+\code{enough_par}. Validity is assessed per parameter, so one structurally
+unresolvable coefficient no longer invalidates every replicate and blank
+out the whole table.}
 }
 \description{
 Generate \code{R} bootstrap replicates of LUCID parameters and
 derive confidence interval (CI) based on bootstrap. Bootstrap replicates are
-generated by nonparametric resampling, implemented with the \code{ordinary}
-method of \code{boot::boot}. Supports \code{lucid_model = "early"},
+generated by nonparametric resampling of subjects (the \code{ordinary}
+bootstrap; the result is a \code{boot} object). Each replicate is refit with
+the supplied model's own settings, warm-started from the model by default,
+and its cluster labels are aligned to the model's before parameters are
+combined. Supports \code{lucid_model = "early"},
 \code{lucid_model = "parallel"}, and \code{lucid_model = "serial"}.
 }
+\section{Confidence limits}{
+
+Two interval types are computed, both from \code{boot::boot.ci}: normal
+(\code{norm_lower}/\code{norm_upper}) and percentile
+(\code{perc_lower}/\code{perc_upper}). BCa intervals are not computed.
+
+The normal limits are \strong{bias-corrected}: \code{boot::norm.ci}
+centres them on \eqn{2 t_0 - \bar{t}} rather than on \eqn{t_0}, so they
+need not bracket the \code{estimate} column. That is the method, not an
+inconsistency, and \code{summary()} now says so above its CI tables.
+
+The \code{estimate} column (\code{bootstrap$t0}) is the \emph{supplied
+model's} own coefficient, for all three integration strategies. It has to be
+set explicitly, because \code{boot::boot()} derives \code{t0} by calling
+the statistic on the unpermuted rows, which refits the model under a fresh
+seed and so can land on a different local optimum. Before 3.3.0 only the
+early branch did this, so a parallel or serial CI table reported a
+throwaway refit's estimates and centred every interval on them.
+}
+
 \examples{
 \donttest{
 # use simulated data (a small subset keeps the example quick)
@@ -102,5 +213,32 @@ seed = 1008, max_itr = 20, max_tot.itr = 50)
 boot1 <- suppressWarnings(
   boot_lucid(G = G, Z = Z, Y = Y_normal, model = fit1, R = 3, conf = 0.9)
 )
+
+# the replicates are independent refits, so they parallelize cleanly; each
+# replicate's seed is drawn up front, so set.seed() makes the run reproducible
+# for any number of cores
+set.seed(1008)
+boot2 <- suppressWarnings(
+  boot_lucid(G = G, Z = Z, Y = Y_normal, model = fit1, R = 4,
+             parallel = "multicore", ncpus = 2)
+)
+
+# parallel integration: Z is a list of layers, and the result's beta/mu are
+# lists by layer
+Zp <- list(sim_data$Z[1:150, 1:5], sim_data$Z[1:150, 6:10])
+fit2 <- estimate_lucid(G = G, Z = Zp, Y = Y_normal, lucid_model = "parallel",
+family = "normal", K = c(2, 2), seed = 1008, max_itr = 20, max_tot.itr = 50)
+boot3 <- suppressWarnings(
+  boot_lucid(G = G, Z = Zp, Y = Y_normal, model = fit2, R = 3)
+)
+names(boot3$beta)
+
+# serial integration: the result carries per-stage tables under $stage
+fit3 <- estimate_lucid(G = G, Z = Zp, Y = Y_normal, lucid_model = "serial",
+family = "normal", K = list(2, 2), seed = 1008, max_itr = 20, max_tot.itr = 50)
+boot4 <- suppressWarnings(
+  boot_lucid(G = G, Z = Zp, Y = Y_normal, model = fit3, R = 3)
+)
+names(boot4$stage[[1]])
 }
 }

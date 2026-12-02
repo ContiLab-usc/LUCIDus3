@@ -22,6 +22,26 @@
 \item{neg_link_color}{Colour of links with a negative effect (default
 \code{"#d1e5eb"}).}
 \item{fontsize}{Node label size in points (default \code{7}).}
+\item{link_scale}{How link width encodes effect size.
+\code{"raw"} (the default, and this method's long-standing
+behaviour) makes width proportional to \eqn{|effect|} across the
+whole figure. A Sankey has only one width scale, though, and LUCID's
+coefficient blocks are not on comparable scales -- exposure-to-cluster
+links are multinomial log-odds, cluster-to-omics links are cluster
+means, and a serial model's cluster-to-cluster transitions are
+regressions on a posterior probability confined to \eqn{[0,1]} and so
+can be tens of times larger than anything else. When one block's
+magnitudes dwarf another's by more than 20-fold the default warns,
+because the smaller block draws as hairlines.
+\code{"within_block"} divides each block by its own maximum, so
+widths are comparable \emph{within} a block -- which exposure drives
+cluster assignment most, which feature separates the clusters most --
+but not across blocks. Use it for a figure that has to be read.}
+\item{omics}{\strong{Serial models only} (ignored here and by
+\code{\link{plot.lucid_parallel}}, whose columns do not collide):
+how to draw the omics features, one of \code{"none"} (the default --
+the bare chain), \code{"aggregate"}, \code{"features"} or
+\code{"per_stage"}. See \code{\link{plot.lucid_serial}}.}
 }}
 }
 \value{
@@ -43,11 +63,11 @@ penalized fit yields a correspondingly sparser diagram.
 }
 \section{Model types}{
 
-Implemented for early integration only. A \code{lucid_parallel} or
-\code{lucid_serial} fit has a registered method
-(\code{\link{plot.lucid_parallel}}/\code{\link{plot.lucid_serial}}), but
-it raises an error: the parallel and serial diagrams are still under
-development.
+All three integration strategies have a Sankey method:
+\code{\link{plot.lucid_parallel}} draws one cluster set per omics layer,
+and \code{\link{plot.lucid_serial}} draws the chain of stages with their
+transition coefficients. They share this method's visual language and
+appearance options.
 }
 
 \examples{

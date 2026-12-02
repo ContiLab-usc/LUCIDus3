@@ -25,14 +25,33 @@ a named list of logical vectors (parallel with \code{layer = NULL}), or
 a named list of per-stage results (serial).
 }
 \description{
-Reads \code{model$select$selectZ}, auto-detecting the model type from
-\code{class(model)} and collapsing any per-cluster selection matrix (a
-parallel-model layer's \code{selectZ} can be a \code{K x M} matrix rather
-than a plain vector) to one logical value per feature via an internal
-helper. Unlike exposure selection, every
-stage of a serial model has a meaningful omics selection, so this returns
-a per-stage breakdown rather than one stage's alone.
+Reports the omics selection \strong{in the original feature space}: one
+entry per feature as supplied, \code{FALSE} where the penalty dropped it.
 }
+\details{
+Like \code{\link{get_selected_G}} it prefers \code{model$selection} over
+\code{model$select}, and it collapses any per-cluster selection matrix (a
+parallel layer's \code{selectZ} can be \code{K x M} rather than a plain
+vector) to one logical value per feature. A feature counts as deselected
+when the penalty drove its mean to zero in \emph{every} cluster, which is
+Eq 18's "effect estimates are 0 across all latent clusters"; both the early
+and the parallel M-step use that rule as of 3.3.0 (early previously tested
+whether the cluster means \emph{differed}, which also dropped a feature
+whose means were equal but large).
+
+Unlike exposure selection, every stage of a serial model has a meaningful
+omics selection, so this returns a per-stage breakdown rather than one
+stage's alone.
+}
+\section{Degenerate selections}{
+
+As for \code{\link{get_selected_G}}: when a penalty retained too few
+features in a block, that block was refit on all of them, so this function
+warns and sets \code{attr(, "degenerate")}. The warning names the specific
+layer or stage, read from \code{$selection$degenerate_Z_blocks} -- asking
+for one layer does not warn about a different one.
+}
+
 \examples{
 idx <- 1:200
 G <- sim_data$G[idx, ]

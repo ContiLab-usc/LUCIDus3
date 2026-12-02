@@ -109,8 +109,17 @@ test_that("serial wrapper tune_lucid/lucid works and handles stage with single-c
 
   expect_true(nrow(as.data.frame(tune$tune_K)) >= 1)
   expect_s3_class(fit, "lucid_serial")
-  expect_equal(fit$submodel[[1]]$Rho$Rho_G, 0.2)
+  # lucid() now refits the selected serial model unpenalized (as it already
+  # did for early), so every submodel's own Rho is 0. The penalty that was
+  # TUNED is on the top-level object as $Rho, and $Rho_fit records what the
+  # returned estimates were actually produced under.
+  expect_equal(fit$Rho$Rho_G, 0.2)
+  expect_equal(fit$Rho_fit$Rho_G, 0)
+  expect_equal(fit$submodel[[1]]$Rho$Rho_G, 0)
   expect_equal(fit$submodel[[2]]$Rho$Rho_G, 0)
+  # Rho_G applies to stage 1 only: a later stage's "G" is the previous stage's
+  # cluster probabilities, not an exposure.
+  expect_equal(fit$selection$Rho$Rho_G, 0.2)
 })
 
 test_that("serial summary uses structured style and keeps detailed stage parameter tables", {

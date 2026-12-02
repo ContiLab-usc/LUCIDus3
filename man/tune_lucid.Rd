@@ -17,6 +17,9 @@ tune_lucid(
   Rho_Z_Mu = 0,
   Rho_Z_Cov = 0,
   verbose_tune = FALSE,
+  parallel = c("no", "multicore", "snow"),
+  ncpus = 1L,
+  cl = NULL,
   ...
 )
 }
@@ -41,20 +44,42 @@ matrices (same N). If "serial", a list matching the serial model structure.}
 
 \item{Rho_G}{Scalar or vector penalty for exposure coefficients in the
 G-to-X model. \code{CoG} covariates are included unpenalized. Vector tuning
-is supported for "early" and "parallel". For "serial", only scalar inputs
-are supported.}
+is supported for all three integration strategies. For "serial" the penalty
+applies to stage 1 only, since a later stage's "G" is the previous stage's
+cluster probabilities rather than an exposure.}
 
 \item{Rho_Z_Mu}{Scalar or vector penalty for cluster-specific Z means. Vector
-tuning is supported for "early" and "parallel". For "serial", only scalar
-inputs are supported.}
+tuning is supported for all three integration strategies; for "serial" it
+applies to every stage.}
 
 \item{Rho_Z_Cov}{Scalar or vector penalty for cluster-specific Z covariance
-matrices. Vector tuning is supported for "early" and "parallel". For
-"serial", only scalar inputs are supported.}
+matrices. Vector tuning is supported for all three integration strategies;
+for "serial" it applies to every stage. Note that \code{Rho_Z_Cov} earns no
+degrees-of-freedom credit in the BIC, so tuning it alone can only raise BIC
+-- see \code{\link{summary_lucid}}.}
 
 \item{verbose_tune}{Logical; print tuning progress if \code{TRUE}.}
 
-\item{...}{Additional arguments passed to \code{\link{estimate_lucid}}.}
+\item{parallel}{How to fit the grid points: \code{"no"} (default, serial),
+\code{"multicore"} (fork-based \code{parallel::mclapply}, not on Windows),
+or \code{"snow"} (a local \code{PSOCK} cluster). Grid points are independent
+fits, so wall time drops roughly \code{ncpus}-fold. Selection and the tuning
+table are unchanged -- only the order of console messages may differ.}
+
+\item{ncpus}{Number of workers when \code{parallel != "no"}. Default 1.}
+
+\item{cl}{Optional \code{parallel} cluster to reuse for \code{parallel =
+"snow"}; when \code{NULL} a local one is created, has \pkg{LUCIDus} loaded on
+it, and is shut down before returning.}
+
+\item{...}{Additional arguments passed to \code{\link{estimate_lucid}},
+including \code{outcome_penalty} (for \code{family = "binary"}, use
+\code{"firth"} to fit every grid point's outcome model with Firth's
+penalized logistic regression instead of plain \code{glm()}). Do not
+pass \code{verbose} here -- \code{verbose_tune} already controls
+\code{estimate_lucid()}'s verbosity during tuning and a \code{verbose}
+passed through \code{...} is dropped (with a warning) to avoid a
+duplicate-argument error.}
 }
 \value{
 A list holding the tuning table, every fitted candidate, and the
@@ -67,24 +92,33 @@ selected model. The element names differ by \code{lucid_model}:
 
 The tuning table has one row per grid point, in the order the candidates were
 fitted, and the fitted-model list is aligned with it by position. Its columns
-are the grid coordinates -- \code{K} (one column per layer or stage for
-"parallel" and "serial") together with \code{Rho_G}, \code{Rho_Z_Mu} and
-\code{Rho_Z_Cov} -- followed by \code{BIC}.
+are the grid coordinates -- \code{K} (one column per layer for "parallel";
+a list column holding each candidate's per-stage \code{K} for "serial")
+together with \code{Rho_G}, \code{Rho_Z_Mu} and \code{Rho_Z_Cov} --
+followed by \code{BIC}.
 
 Selection is on \code{BIC}, minimised over the rows. For "early" and
 "parallel" this is the penalized BIC of Eq 18: the full parameter count is
 reduced by one for each variable deselected by the penalty, so a sparser fit
-is not charged for coefficients it has driven to zero. Penalties are not
-tuned for "serial" -- only scalar penalties are accepted there -- so a serial
-grid varies \code{K} alone. A candidate whose EM algorithm failed
-records \code{NA} and is skipped; if every candidate fails, an error is
-raised rather than a model returned. Ties are broken by taking the first
-minimising row.
+is not charged for coefficients it has driven to zero. For "serial" it is
+the sum of the stages' own BICs (Eq 26 treats the stages as independent
+sub-models), so \eqn{\log N} is charged once per stage. Penalties are
+tuned for every strategy, "serial" included, as of 3.3.0 -- a serial grid
+crosses the \code{K} candidates with the penalty combinations, and
+\code{Rho_G} applies to stage 1 only, since a later stage's "G" is the
+previous stage's cluster probabilities rather than an exposure. A candidate
+whose EM algorithm failed records \code{NA} and is skipped; if every
+candidate fails, an error is raised rather than a model returned, and it
+distinguishes a structural data problem from non-convergence. Ties are
+broken by taking the first minimising row.
 
 Note that the returned optimum is the penalized fit itself. It is
 \code{\link{lucid}}, not this function, that refits the selected variables
-without a penalty -- so estimates taken straight from \code{best_model} or
-\code{model_opt} here are shrunk towards zero.
+without a penalty and records \code{$selection} -- so estimates taken
+straight from \code{best_model} or \code{model_opt} here are shrunk
+towards zero. Because that refit is on the reduced feature set, the BIC
+\code{summary()} reports for a \code{\link{lucid}} fit need not equal the
+\code{BIC} in this table that selected it.
 }
 \description{
 Fit a grid of LUCID models over candidate numbers of latent
@@ -95,6 +129,28 @@ by \code{lucid_model}. For "early", use an integer vector (for example,
 (for example, \code{list(2:3, 2:3, 2)}). For "serial", use a nested list as
 required by the serial model.
 }
+\section{Parameter counting and BIC caveats}{
+
+The covariance contribution to \code{BIC} is charged as
+\eqn{K M (M + 1) / 2} -- the \emph{unconstrained} count -- regardless of
+the \code{mclust} geometry named by \code{init_omic.data.model} -- which
+is BIC-selected by default and usually has fewer free parameters. The default is kept for
+reproducibility of previously reported values; set
+\code{options(LUCIDus.geometry_df = TRUE)}, or pass
+\code{summary(fit, geometry_df = TRUE)}, for the geometry-aware count. See
+\code{\link{summary_lucid}} for the full list of caveats.
+
+\code{Rho_Z_Cov} earns no degrees-of-freedom credit, and that is Eq 18's own
+definition rather than an omission: the penalized BIC is
+\eqn{D - D_G - D_Z}, one credit per deselected \emph{variable}, never per
+zeroed covariance entry. Crediting graphical-lasso sparsity would be an
+extension beyond the paper and would change which candidate is selected, so
+it is held in place by a test (see
+\code{tests/testthat/test-paper-equations-oracle.R}). BIC is also not
+comparable across \code{lucid_model}; \code{summary()} prints the basis of
+the number it reports.
+}
+
 \examples{
 \dontrun{
 G <- sim_data$G
@@ -105,5 +161,14 @@ tune_rho <- tune_lucid(
   G = G, Z = Z, Y = Y, lucid_model = "early", K = 2,
   Rho_G = c(0, 0.1), Rho_Z_Mu = c(0, 5), Rho_Z_Cov = c(0, 0.1)
 )
+
+# parallel and serial tune over penalties too, and their tables carry the
+# Rho_* columns
+Zp <- list(sim_data$Z[, 1:5], sim_data$Z[, 6:10])
+tune_par <- tune_lucid(G = G, Z = Zp, Y = Y, lucid_model = "parallel",
+                       K = list(2, 2), Rho_Z_Mu = c(0, 20))
+tune_ser <- tune_lucid(G = G, Z = Zp, Y = Y, lucid_model = "serial",
+                       K = list(2, 2), Rho_Z_Mu = c(0, 20))
+tune_ser$tune_K
 }
 }

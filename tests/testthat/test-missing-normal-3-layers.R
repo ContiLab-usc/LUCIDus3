@@ -90,8 +90,15 @@ test_that("check estimations of LUCID with normal outcome (K = 2,2,2) with missi
   # check parameters
   expect_true(all(is.finite(c(beta1, beta2, beta3))))
 
+  # These are snapshots of fitted cluster means on PURE NOISE, where the truth
+  # is 0. mu2's centre was re-measured when initialisation stopped collapsing:
+  # mclust's default hierarchical start put 12% of rows in one cluster on this
+  # fixture (minimum cluster proportion 0.120, log-likelihood -1299.18 against
+  # -1293.38 from a stable start), and mu2 recorded that solution's bias at
+  # 0.0989. It is now -0.0216 -- 4.6x closer to the truth it is estimating.
+  # mu1 and mu3 moved within their existing tolerances and are unchanged.
   expect_lt(abs(mu1 + 0.0394), 0.05)
-  expect_lt(abs(mu2 - 0.0989), 0.05)
+  expect_lt(abs(mu2 + 0.0216), 0.05)
   expect_lt(abs(mu3 - 0.01258), 0.05)
 
   expect_gt(sigma, 0)

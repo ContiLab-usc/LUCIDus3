@@ -113,11 +113,12 @@ test_that("listwise rows stay NA and observed cells are never altered", {
   }
 })
 
-test_that("fit$Z is the fitted omics for early and parallel, the input for serial", {
-  # This asymmetry is real and easy to trip over: `fit$Z` means "the data the
-  # model was fitted to" for early and parallel, but "the data you passed in"
-  # for serial, whose imputation happens per stage. Pinned here so a change in
-  # either direction is a deliberate one.
+test_that("fit$Z is the fitted omics for every integration strategy", {
+  # `fit$Z` used to mean "the data the model was fitted to" for early and
+  # parallel but "the data you passed in" for serial, so strategy-agnostic
+  # code had to know which. Serial now matches the other two (its per-stage
+  # imputed blocks, still also reachable at submodel[[i]]$Z). Pinned here so a
+  # change in either direction is a deliberate one.
   d_e <- sim_lucid("early", N = N_MISS, K = 2, M = M_MISS, missing = "sporadic", seed = 208)
   f_e <- fit_miss("early", 2, d_e)
   expect_true(anyNA(d_e$Z))
@@ -131,8 +132,9 @@ test_that("fit$Z is the fitted omics for early and parallel, the input for seria
   d_s <- sim_lucid("serial", N = N_MISS, K = 2, M = M_MISS, n_layer = 2,
                    missing = "sporadic", seed = 208)
   f_s <- fit_miss("serial", c(2, 2), d_s)
-  expect_true(anyNA(f_s$Z[[1]]))                    # unchanged input
-  expect_false(anyNA(f_s$submodel[[1]]$Z))          # imputed, on the sub-model
+  expect_false(anyNA(f_s$Z[[1]]))                   # fitted (imputed) omics
+  expect_false(anyNA(f_s$submodel[[1]]$Z))          # same blocks, per stage
+  expect_equal(f_s$Z[[1]], f_s$submodel[[1]]$Z)
 })
 
 test_that("both missingness mechanisms fit sanely for every architecture", {

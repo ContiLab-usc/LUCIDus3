@@ -38,10 +38,22 @@ test_that(".append_significance is a no-op without CI columns, and is matrix-saf
   expect_equal(out$sig, c("*", ""))
 })
 
-test_that(".append_significance treats a non-finite bound as not significant", {
+test_that(".append_significance marks an unformable interval, not 'not significant'", {
+  # An interval that could not be formed is a different claim from one that was
+  # formed and covers 0. Both printed "" before 3.3.0, so a parameter with too
+  # few finite replicates read as "tested, not significant".
   df <- data.frame(estimate = 1, norm_lower = NA_real_, norm_upper = 2)
   out <- LUCIDus:::.append_significance(df)
-  expect_equal(out$sig, "")
+  expect_equal(out$sig, "NA")
+
+  # a genuine non-significant interval is still blank, and a significant one
+  # is still starred
+  ns <- LUCIDus:::.append_significance(
+    data.frame(estimate = 1, norm_lower = -1, norm_upper = 2))
+  expect_equal(ns$sig, "")
+  sig <- LUCIDus:::.append_significance(
+    data.frame(estimate = 1, norm_lower = 0.5, norm_upper = 2))
+  expect_equal(sig$sig, "*")
 })
 
 test_that("summary() shows no sig column without boot.se, and a sig column with it", {

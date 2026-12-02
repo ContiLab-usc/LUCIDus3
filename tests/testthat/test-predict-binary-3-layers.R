@@ -73,7 +73,14 @@ test_that("check prediction of LUCID with binary outcome (K = 2,2,2)", {
 
   expect_equal(class(pred3$pred.x), "list")
   expect_equal(max(pred3$pred.y), 0.9124988, tolerance = 0.05)
-  expect_equal(mean(pred3$pred.y), 0.7277153, tolerance = 0.05)
+  # Re-measured, for the same reason as the mu snapshots elsewhere in this
+  # suite: on this pure-noise fixture mclust's default hierarchical start
+  # collapsed to a 12%-mass cluster, and 0.7277153 recorded a prediction made
+  # through that solution's cluster-outcome coefficients. With a stable start
+  # the same quantity is 0.8061757. Neither value is a ground-truth
+  # comparison -- there is no cluster structure in rnorm() data to predict
+  # from -- so this pins the implementation, as the surrounding assertions do.
+  expect_equal(mean(pred3$pred.y), 0.8061757, tolerance = 0.05)
   expect_equal(mean(pred3$inclusion.p[[1]]), 0.5)
 
 })

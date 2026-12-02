@@ -16,7 +16,9 @@ summary_lucid(object, ...)
 \item{...}{Additional arguments. \code{boot.se} accepts an object returned by
 \code{\link{boot_lucid}}, whose confidence limits are then shown alongside
 the point estimates. \code{auto_print = FALSE} suppresses printing and
-returns the summary list only.}
+returns the summary list only. \code{geometry_df = TRUE} switches the BIC
+to the geometry-aware covariance parameter count for this call only (see
+the BIC section below).}
 }
 \value{
 A list of class \code{sumlucid_early} with components:
@@ -30,7 +32,9 @@ penalty deselected variables).}
 \code{K}, \code{n_observations}, and \code{n_features}, which counts
 \emph{retained} exposures and omics features.}
 \item{feature_selection}{Which exposures and omics features survived, and
-how many were dropped.}
+how many were dropped. On a \code{\link{lucid}} fit made with a
+penalty, see \code{\link{get_selected_G}}/\code{\link{get_selected_Z}}
+for the same information in the \emph{original} feature space.}
 \item{regularization}{The penalties in force, \code{Rho_G},
 \code{Rho_Z_Mu} and \code{Rho_Z_Cov}.}
 \item{parameters}{Estimates restricted to the retained features:
@@ -42,10 +46,6 @@ reference-coded form).}
 \code{\link{estimate_lucid}}.}
 \item{boot.se}{The \code{boot.se} argument as supplied, or \code{NULL}.}
 }
-When \code{boot.se} is supplied, every printed bootstrap CI table
-(G-to-X, cluster-to-Y, and cluster-specific omics means) gains a
-\code{sig} column: \code{"*"} where the normal-theory confidence
-interval excludes 0, \code{""} otherwise.
 }
 \description{
 Assembles the reported quantities for a fitted LUCID model and, by default,
@@ -60,6 +60,75 @@ between-cluster difference and not that cluster's own mean. And the parameter
 tables are restricted to the features the model retained, so their dimensions
 match the fit rather than the original input.
 }
+\section{Bootstrap CI tables}{
+
+When \code{boot.se} is supplied, every printed CI table (G-to-X,
+cluster-to-Y, and cluster-specific omics means) carries:
+\itemize{
+\item \code{estimate} (or \code{gamma}/\code{Gamma}) -- the
+\emph{supplied model's} own coefficient, the same number this function
+prints without \code{boot.se};
+\item \code{norm_lower}/\code{norm_upper} -- the normal-theory limits.
+These are \strong{bias-corrected} (\code{boot::norm.ci} centres them
+on \eqn{2 t_0 - \bar{t}}), so they need not bracket \code{estimate};
+that is the method, not an inconsistency, and a note above the tables
+says so along with the confidence level used;
+\item \code{sig} -- \code{"*"} where the interval excludes 0,
+\code{""} where it does not, and \code{"NA"} where no interval could
+be formed at all (too few finite replicates for that parameter). The
+last case used to print as \code{""}, indistinguishable from
+"tested, not significant";
+\item \code{OR}, \code{OR_lower}, \code{OR_upper} on the log-odds
+tables -- the elementwise \code{exp()} of the coefficient columns.
+\code{sig} is always assessed on the coefficient scale (null = 0).
+Note the \strong{intercept} row's \code{exp()} is a baseline odds, not
+an odds ratio.
+}
+The percentile limits are computed but not printed (\code{sig} is
+determined from the normal interval alone); they remain on the
+\code{\link{boot_lucid}} object.
+}
+
+\section{BIC and parameter counting}{
+
+\code{BIC} is \eqn{-2 \log L + D \log N} (Eq 13), with \code{D} reduced
+by one per variable the penalty deselected (Eq 18). Four caveats matter when
+comparing BIC values:
+\itemize{
+\item \strong{Covariance geometry.} The covariance contribution is
+charged as \eqn{K M (M + 1) / 2}, the \emph{unconstrained} count,
+regardless of the \code{mclust} geometry actually fitted
+(\code{init_omic.data.model}, by default selected by BIC, usually has
+fewer free parameters -- 25 rather than 30 at \eqn{M = 5, K = 2} for
+\code{"EEV"}, and 1 for \code{"EII"}). This inflates BIC, biases \code{K} selection towards
+smaller \code{K}, and within one penalty grid favours penalized
+candidates, which really do estimate unstructured/glasso covariances.
+The default is kept so previously reported values reproduce; set
+\code{options(LUCIDus.geometry_df = TRUE)} or pass
+\code{geometry_df = TRUE} for the geometry-aware count (it is applied
+only to unpenalized fits, where the covariance really did come from
+\code{mclust}).
+\item \strong{\code{Rho_Z_Cov} earns no credit.} Selection is driven by
+the cluster means, so zeroing off-diagonal precision entries reduces the
+log-likelihood without reducing \code{D}. Tuning \code{Rho_Z_Cov}
+alone can therefore only raise BIC, and \code{Rho_Z_Cov = 0} wins
+almost mechanically.
+\item \strong{Eq 18 undercounts sparsity.} Deselecting one exposure
+actually zeroes \eqn{K - 1} coefficients and one omics feature zeroes
+\eqn{K} means plus a covariance row and column; Eq 18 subtracts 1. This
+is fidelity to the paper, not an oversight, but it means penalized fits
+are charged nearly the full count.
+\item \strong{Not comparable across \code{lucid_model}.} An early fit
+estimates one residual SD per cluster where a parallel fit estimates
+one, and a serial BIC is the sum of its stages' own BICs, paying
+\eqn{\log N} once per stage. Compare BIC within an integration
+strategy, not across them. For a \code{\link{lucid}} fit made with a
+penalty, this BIC is also computed on the refit's reduced dimensions and
+so need not equal the \code{BIC} in \code{\link{tune_lucid}}'s table
+that selected it.
+}
+}
+
 \examples{
 \donttest{
 # use simulated data (a small subset keeps the example quick)

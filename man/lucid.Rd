@@ -28,7 +28,9 @@ represent observations and columns correspond to variables.}
 \item{Z}{Omics data. If "early", an N by M matrix. If "parallel", a list,
 each element i is a matrix with N rows and P_i features. If "serial", a list,
 each element i is either a matrix with N rows and p_i features, or a list with
-two or more matrices with N rows.}
+two or more matrices with N rows. Every omics block must hold at least 2
+features: LUCID clusters a multivariate omics profile, so a single-feature
+block has no structure to cluster on and is rejected.}
 
 \item{Y}{Outcome, a numeric vector. Categorical variable is not allowed. Binary
 outcome should be coded as 0 and 1.}
@@ -58,26 +60,32 @@ if the smallest element (integer) itself is a vector, model selection on K is pe
 exposure coefficients in the G-to-X model; \code{CoG} covariates are not
 penalized. If it is a vector, \code{lucid} will call \code{tune_lucid} to
 conduct model selection and variable selection. User can try penalties from 0
-to 1. Penalty tuning is supported for "early" and "parallel". For "serial",
-only scalar penalty inputs are supported.}
+to 1. Penalty tuning is supported for all three integration strategies.}
 
 \item{Rho_Z_Mu}{A scalar or a vector. This parameter is the LASSO penalty to
 regularize cluster-specific means for omics data (Z). If it is a vector,
 \code{lucid} will call \code{tune_lucid} to conduct model selection and
 variable selection. User can try penalties from 1 to 100. Penalty tuning is
-supported for "early" and "parallel". For "serial", only scalar penalty
-inputs are supported.}
+supported for all three integration strategies.}
 
 \item{Rho_Z_Cov}{A scalar or a vector. This parameter is the graphical LASSO
 penalty to estimate sparse cluster-specific variance-covariance matrices for omics
 data (Z). If it is a vector, \code{lucid} will call \code{tune_lucid} to conduct
 model selection and variable selection. User can try penalties from 0 to 1.
-Penalty tuning is supported for "early" and "parallel". For "serial", only
-scalar penalty inputs are supported.}
+Penalty tuning is supported for all three integration strategies. For
+"serial" it tunes stage 1's exposure penalty and every stage's omics
+penalties; a later stage's "G" is the previous stage's cluster
+probabilities rather than an exposure, so \code{Rho_G} is forced to 0
+there.}
 
 \item{verbose_tune}{A flag to print details of tuning process.}
 
-\item{...}{Other parameters passed to \code{estimate_lucid}}
+\item{...}{Other parameters passed to \code{estimate_lucid}, including
+\code{outcome_penalty} (for \code{family = "binary"}, \code{"firth"}
+fits the outcome model with Firth's penalized logistic regression
+instead of plain \code{glm()} -- see \code{?estimate_lucid} for when
+that matters). Do not pass \code{verbose} here -- \code{verbose_tune}
+already controls verbosity during tuning.}
 }
 \value{
 A fitted LUCID model of class \code{early_lucid},
@@ -87,20 +95,56 @@ the single fitted model. The components are those documented in
 \code{\link{estimate_lucid}}, with one addition:
 
 \describe{
-\item{selection}{Present for "early" only, and only when a non-zero penalty
-selected a strict subset of the input variables. Records what the tuned
-penalties dropped, as \code{selectG} and \code{selectZ} (logical vectors
-over the \emph{original} inputs), the corresponding \code{Gnames} and
-\code{Znames}, and the tuned \code{Rho} that produced the selection.
-Because \code{lucid} refits the selected model unpenalized on the retained
-features, the model's own \code{select} component describes the refit
-dimensions and indexes \code{res_Beta} and \code{res_Mu}; use
-\code{selection} to see what was dropped from the original data.}
+\item{selection}{Present for \strong{all three} integration strategies
+(it was "early" only before 3.3.0), whenever a non-zero penalty was
+requested. Records what the tuned penalties dropped, in the
+\emph{original} feature space, so \code{FALSE} marks a dropped
+feature: \code{selectG} (named over the input exposures),
+\code{selectG_layer} (per layer, for "parallel"), \code{selectZ}
+(a vector for "early", a list by layer for "parallel", a list by stage
+for "serial"), the corresponding \code{Gnames}/\code{Znames}, the
+tuned \code{Rho}, \code{degenerate_G}/\code{degenerate_Z} (with the
+per-block \code{degenerate_Z_blocks}, which names \emph{which} layer or
+stage was degenerate), \code{ceiling_G} (the largest \code{Rho_G} that
+would have retained an exposure, when one was needed),
+\code{TRUE} when nothing survived the penalty and the model was
+therefore refit on everything (which also raises a warning).
+
+\code{selection} is what \code{\link{get_selected_G}} and
+\code{\link{get_selected_Z}} report. It is deliberately not the same
+as the model's own \code{select}, which after the refit describes the
+\emph{reduced} dimensions and is what \code{summary()} and the BIC
+index \code{res_Beta}/\code{res_Mu} with.}
+\item{Rho_fit}{The penalties the returned estimates were actually
+produced under -- all zero after a selection refit -- as distinct from
+\code{Rho}, which reports the penalties that were \emph{tuned}.
+\code{\link{boot_lucid}} reads \code{Rho_fit} to decide whether a fit
+is penalized.}
 }
 }
 \description{
 Fit a lucid model for integrated analysis on exposure, outcome and multi-omics data, allowing for tuning
 }
+\section{Variable selection}{
+
+When any penalty is non-zero, \code{lucid} tunes over the grid, then refits
+the winning model \strong{unpenalized on the surviving features} and
+records what was dropped in \code{selection}. This applies to all three
+integration strategies: before 3.3.0 only "early" did it, so a penalized
+"parallel" or "serial" fit returned coefficients still shrunk towards zero.
+The refit carries the tuned fit's \code{init_omic.data.model},
+\code{init_impute}, \code{init_par}, \code{n_starts} and
+\code{outcome_penalty} forward, so it differs from the tuned candidate only
+in its penalty and its feature set.
+
+Two consequences worth knowing: \code{summary(fit)$BIC} is computed on the
+refit's reduced dimensions and so need not equal the BIC that selected it
+from the tuning table; and if no feature survives the penalty, the model is
+refit on all of them and a warning is raised -- \code{selection} then
+records \code{degenerate_G}/\code{degenerate_Z} rather than silently
+reporting that nothing was dropped.
+}
+
 \examples{
 \donttest{
 # LUCID early integration (quick smoke example)
@@ -129,5 +173,26 @@ fit_parallel <- lucid(
   family = "normal", seed = i,
   max_itr = 30, max_tot.itr = 60
 )
+
+# Variable selection now works the same way for all three strategies:
+# tune over the penalty grid, refit unpenalized on the survivors, and
+# report what was dropped in the ORIGINAL feature space.  A penalty that
+# would leave a block with fewer than 2 features is reported as a degenerate
+# selection and refit on the whole block, so pick one that still selects.
+fit_parallel_sel <- lucid(
+  G = G, Z = Z, Y = Y, K = list(2, 2), lucid_model = "parallel",
+  family = "normal", Rho_Z_Mu = c(0, 6), seed = i,
+  max_itr = 30, max_tot.itr = 60
+)
+get_selected_Z(fit_parallel_sel)
+fit_parallel_sel$Rho      # the penalty that was tuned
+fit_parallel_sel$Rho_fit  # the penalty the estimates were produced under
+
+fit_serial_sel <- lucid(
+  G = G, Z = Z, Y = Y, K = list(2, 2), lucid_model = "serial",
+  family = "normal", Rho_Z_Mu = c(0, 6), seed = i,
+  max_itr = 30, max_tot.itr = 60
+)
+get_selected_Z(fit_serial_sel)
 }
 }

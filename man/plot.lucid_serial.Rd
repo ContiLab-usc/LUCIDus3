@@ -2,19 +2,103 @@
 % Please edit documentation in R/plot_lucid.R
 \name{plot.lucid_serial}
 \alias{plot.lucid_serial}
-\title{Sankey diagram for a serial-integration LUCID model (not yet implemented)}
+\title{Visualize a serial-integration LUCID model through a Sankey diagram}
 \usage{
 \method{plot}{lucid_serial}(x, ...)
 }
 \arguments{
 \item{x}{A LUCID model fitted with \code{lucid_model = "serial"}.}
 
-\item{...}{Accepted for consistency with \code{\link{plot.early_lucid}}'s
-appearance options, but unused.}
+\item{...}{Appearance options; see \code{\link{plot.early_lucid}}. Two are
+especially relevant here: \code{omics}, which selects one of the four
+layouts described above (default \code{"none"}), and \code{link_scale},
+which defaults to \code{"within_block"} for a serial figure rather than
+the \code{"raw"} the other methods use -- see above for why.}
 }
 \value{
-Does not return: always raises an error.
+An HTML widget created by \code{\link[networkD3]{sankeyNetwork}}.
 }
 \description{
-Sankey diagram for a serial-integration LUCID model (not yet implemented)
+Draws the fitted model as a Sankey diagram in the same visual language as
+\code{\link{plot.early_lucid}}, following the serial chain left to right:
+exposures flow into stage 1's latent clusters, each stage's clusters flow
+into the next stage's clusters (the transition coefficients), and the final
+stage's clusters flow into the outcome.
+
+By default the omics features are \strong{not} drawn, so the figure is the
+pathway alone -- which is what a serial model exists to express. That is
+deliberate; see the section below for why a serial chain cannot simply draw
+them alongside. The omics arm is available through the \code{omics}
+argument, or per feature and per stage through
+\code{\link{plot_cluster_omic_profile}}.
+
+A stage that is itself a parallel sub-model contributes one cluster node set
+per layer, and (in the modes that draw omics) a feature name occurring in
+more than one stage is prefixed with its stage so the two stay distinct.
+}
+\section{How the omics features are drawn, and why it matters}{
+
+A Sankey assigns each node a column from the longest path into it, and that
+is not something \code{networkD3} lets a caller override (it exposes no
+\code{nodeAlign}/\code{nodeDepth} argument and drops any extra
+\code{Nodes} column). For a serial chain this collides: stage \eqn{s}'s
+omics features sit at the same depth as stage \eqn{s + 1}'s clusters, so on
+a six-stage fit five of eight columns mixed omics leaves with the next
+stage's cluster nodes. The \code{omics} argument decides how to avoid that:
+
+\describe{
+\item{\code{"none"}}{\strong{The default.} Draw the chain only:
+\eqn{G \to X_1 \to \ldots \to X_m \to Y}, one kind of node per
+column. The omics arm is left to
+\code{\link{plot_cluster_omic_profile}}, which returns one panel per
+stage for a serial fit and ranks each stage's features by how strongly
+they separate its clusters.}
+\item{\code{"aggregate"}}{One omics node per stage (per stage \emph{and}
+layer when the stage is a parallel sub-model), labelled with its feature
+count, and all of them pushed into a terminal column, so the chain's
+columns still hold clusters only. The link to an aggregate node carries,
+for each cluster, that cluster's \strong{largest} mean in absolute
+value, keeping its sign: the width is the strongest separation the block
+offers and the colour is that feature's direction. It is a derived
+summary, not a coefficient, and matches the "separation" notion
+\code{\link{plot_cluster_omic_profile}} ranks features by.}
+\item{\code{"features"}}{Every feature keeps its own node, also pushed
+into a terminal column, so nothing is aggregated or dropped. No column
+mixes kinds, but the terminal column is as tall as the total feature
+count (37 nodes on the six-stage example).}
+\item{\code{"per_stage"}}{Every feature hanging off its own stage, as in
+the first release that could draw a serial diagram at all. Kept
+reachable, but note that this is the mode whose columns mix clusters with
+the previous stage's omics.}
+}
+
+Serial figures also default to \code{link_scale = "within_block"}, where the
+other methods default to \code{"raw"}. A serial model's cluster-to-cluster
+transition coefficients regress on a posterior probability confined to
+\eqn{[0, 1]}, so on one shared width scale they run tens of times wider
+than any exposure or outcome effect -- 73x on this package's own example
+data -- and flatten the rest of the chain to hairlines. Pass
+\code{link_scale = "raw"} to see the unscaled widths, and the warning that
+explains them.
+}
+
+\examples{
+G <- sim_data$G[1:150, ]
+Z <- list(sim_data$Z[1:150, 1:5], sim_data$Z[1:150, 6:10])
+Y <- sim_data$Y_normal[1:150, , drop = FALSE]
+fit <- estimate_lucid(G = G, Z = Z, Y = Y, lucid_model = "serial",
+                      family = "normal", K = list(2, 2), seed = 1008,
+                      max_itr = 20, max_tot.itr = 50)
+plot(fit)
+
+# bring the omics arm into the figure: one node per stage, or every feature
+plot(fit, omics = "aggregate")
+plot(fit, omics = "features")
+
+# unscaled link widths (warns: the transitions dwarf the other blocks)
+plot(fit, link_scale = "raw")
+}
+\seealso{
+\code{\link{plot_cluster_omic_profile}} for the omics-by-cluster
+view, which \code{omics = "none"} defers to.
 }

@@ -10,9 +10,15 @@ vignette: >
 ## 1) Goal
 
 A LUCID fit's Sankey diagram (`plot()`, in the other vignettes) shows the
-package's own default view of exposure -> cluster -> outcome. This tutorial
-builds a **custom** Sankey view on top of a fitted model for a situation
-`plot()` doesn't handle out of the box: multiple named omics *families*
+package's own default view of exposure -> cluster -> outcome. As of 3.3.0
+`plot()` covers **all three integration strategies** -- early, parallel and
+serial -- so a parallel fit's per-layer cluster sets and a serial fit's chain
+of stages each get a diagram without any custom code; see section 12 of
+`lucidus_full_functionality_guide` for all three side by side, and section 8.1
+of `serial_6stage_parallel_monotone_missing_tutorial` for a six-stage chain.
+
+This tutorial is about something `plot()` still does not do out of the box,
+and it is specific to early integration: multiple named omics *families*
 concatenated into one early-integration matrix (here, microbiota and
 metabolite features), where a meaningful figure needs to show a *balanced*
 number of top features from each family side by side, not just the overall
@@ -497,3 +503,10 @@ fig_top_balanced
   the package -- for a general-purpose, family-agnostic top-feature ranking
   on any fitted model, use the package's own `get_top_omics_features()`
   (section 6).
+- The balanced-by-family idea here applies to early integration, where the
+  families are concatenated into one `Z` and so compete for the same top-`N`
+  slots. A parallel model does not have that problem: each layer is its own
+  matrix with its own cluster variable, so `plot()` already draws the layers
+  separately and labels their cluster nodes by layer. If you want per-layer
+  top features there, call `get_top_omics_features()` on the fit and read its
+  per-layer result.

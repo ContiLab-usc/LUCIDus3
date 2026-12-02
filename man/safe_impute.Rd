@@ -30,11 +30,18 @@ returned unchanged with a warning.
 }
 \description{
 Fills missing entries feature by feature with a single summary of that
-feature's observed values. This is a starting point for the EM algorithm, not
-a substitute for it: LUCID's own E-step imputes missing omics values under
-the fitted cluster model (an internal EM detail, not part of the public
-API), and single-value
-filling here only has to be finite and roughly located.
+feature's observed values.
+
+This is a \strong{user-facing utility, not part of LUCID's own fitting
+path}: \code{estimate_lucid()} initializes missing omics values itself from
+the \code{init_impute} argument (\code{"lod"}, an internal
+limit-of-detection fill, or \code{"mix"}, via \code{mclust::imputeData})
+and then re-imputes them inside the EM loop under the fitted cluster model.
+Nothing in the package calls \code{safe_impute()}. Use it to pre-fill omics
+data before handing it to another tool, to prepare a mean-imputation
+comparator, or to rescue a feature with nothing observed -- which
+\code{estimate_lucid()} now rejects outright, since no cluster mean or
+covariance can be estimated for it.
 
 Unlike a bare \code{mean(x, na.rm = TRUE)}, a feature with \emph{no} observed
 value does not yield \code{NaN}: it falls back to the mean over the whole

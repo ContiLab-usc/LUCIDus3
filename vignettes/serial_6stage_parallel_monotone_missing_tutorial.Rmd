@@ -249,6 +249,56 @@ stopifnot(all(listwise_l2 == d_miss$listwise_n_by_stage))
 stopifnot(all(diff(listwise_l1) >= 0))
 ```
 
+### 6.1) What a serial model does *not* do with missingness
+
+This is the single most important thing to understand before using a serial
+model on incomplete data, and it is a property of the serial specification
+rather than a defect in the fit.
+
+Each stage is its own sub-model, so **missingness is handled within a stage and
+is not propagated across stages.** From stage 2 on, a stage's "exposure" is the
+*previous* stage's posterior cluster probabilities. A subject whose omics block
+was entirely missing at stage 1 still gets a posterior there -- driven only by
+the exposures, since its omics term drops out of the likelihood -- and that
+posterior is then carried into stage 2 as a **fully weighted measured
+predictor**, with nothing marking it as carrying no omics information.
+
+Under the monotone design simulated here, that compounds: the subjects missing
+at stage 1 are missing at every later stage too, so by the final stage a
+substantial fraction of the "exposure" is posterior probability derived without
+any omics measurement at all.
+
+As of 3.3.0 the fit reports how many subjects are in that position, so the
+limitation is at least visible rather than silent:
+
+```{r carried-forward}
+serial_fit$missing_summary$carried_forward
+```
+
+`by_stage$rows_no_omics` counts the subjects with no observed omics value at
+that stage; `into_next_stage` is the same count per *transition*, i.e. as those
+subjects enter the following stage. In a real analysis, compare these
+against your sample size: if a late stage's pseudo-exposure is largely
+omics-free, its transition coefficients describe propagation of the exposure
+signal rather than an omics-to-omics transition, and should be read that way.
+
+Two related points, both changed in 3.3.0:
+
+* `fit$Z` is now the **fitted** (imputed) omics for every integration strategy,
+  with one element per stage for a serial fit -- it used to be the raw input
+  with every `NA` intact for serial alone, while early and parallel stored
+  imputed values, so strategy-agnostic code had to know which. The per-stage
+  blocks remain available at `submodel[[i]]$Z`.
+* `check_na(Z, lucid_model = "serial")` now works and returns a per-stage
+  breakdown; it used to be an error, which is unfortunate given a serial model
+  is exactly where a per-stage missingness picture is most useful.
+
+```{r check-na-serial}
+na_serial <- check_na(d_miss$Z, lucid_model = "serial")
+na_serial$n_stages
+na_serial$impute_flag
+```
+
 ## 7) Confirm Final-Stage Numerical Stability
 
 Even with aggressive later-stage missingness, final-stage posterior probabilities should remain finite.
@@ -282,6 +332,114 @@ before trusting the fit for anything downstream.
 ```{r print-summary, warning=FALSE}
 summary(serial_fit)
 ```
+
+### 8.1) Sankey Diagram of the Whole Chain
+
+`plot()` draws a serial model as a Sankey diagram. This works as of 3.3.0; it
+previously raised "the plotting function of LUCID in Parallel and Serial is
+still under development", so a chain like this one could only be read as
+tables.
+
+This is the hardest case the method has to handle, and therefore a useful
+demonstration: **6 stages, each of them a 2-layer parallel submodel**. Read it
+left to right:
+
+* the exposures feed stage 1's two layers of clusters;
+* each stage's clusters feed that stage's own omics features;
+* each stage's clusters feed the **next** stage's clusters -- those links are
+  the transition coefficients, and in a monotone-missingness design like this
+  one they are what carries the signal past the stages where omics data runs
+  out;
+* the last stage's clusters feed the outcome.
+
+Cluster nodes are labelled with both their stage and their layer
+(`Stage 3 Layer 2 Cluster 2`), because with 6 stages x 2 layers x 2 clusters
+there are 24 of them and a bare "Cluster 2" would be ambiguous.
+
+#### Why the default draws no omics features
+
+A Sankey gives each node a column computed from the longest path into it, and
+`networkD3` offers no way to override that. For a serial chain the consequence
+is a collision: stage *s*'s omics features sit at the same depth as stage
+*s+1*'s **clusters**, so they share a column. On this very figure that put 6
+omics leaves and 4 cluster nodes together in each of five of the eight
+columns -- the chain and the omics were interleaved, and no column meant one
+thing.
+
+So for serial models `plot()` defaults to `omics = "none"`: **the pathway
+alone**, `G -> X1 -> ... -> X6 -> Y`, one kind of node per column. That is the
+structure a serial model exists to express, and it is the thing this figure can
+show unambiguously. The omics arm is not lost -- it belongs to
+`plot_cluster_omic_profile()`, which gives one ranked panel per stage (and per
+layer within a stage) and is the right tool for reading *which* features
+separate the clusters.
+
+Serial figures also default to `link_scale = "within_block"`. The
+stage-to-stage transition coefficients regress on a posterior probability in
+`[0, 1]`, so on one shared width scale they run tens of times wider than any
+exposure or outcome effect -- 73x on the package's own example data -- and
+flatten the rest of the chain to hairlines. Each block is instead scaled by its
+own maximum; pass `link_scale = "raw"` to see the unscaled widths and the
+warning that explains them.
+
+If you do want the omics in the diagram, `omics = "aggregate"` collapses each
+stage-and-layer block to a single node in a terminal column, so the chain's
+columns still hold clusters only:
+
+```{r sankey-serial-6stage, warning=FALSE}
+# The default: the chain alone, with widths scaled within block.
+p_serial <- plot(serial_fit)
+
+# how big the diagram is, before drawing it
+c(nodes = nrow(p_serial$x$nodes), links = nrow(p_serial$x$links))
+
+p_serial
+```
+
+The same fit with the omics brought back in as one node per stage and layer --
+44 nodes instead of 8, and the reason the per-feature view lives elsewhere:
+
+```{r sankey-serial-6stage-aggregate, warning=FALSE}
+p_agg <- plot(serial_fit, omics = "aggregate")
+c(nodes = nrow(p_agg$x$nodes), links = nrow(p_agg$x$links))
+p_agg
+```
+
+The other three layouts are reachable through the same argument, and the
+difference is worth seeing once. `LUCIDus:::.sankey_columns()` reproduces the
+column assignment `networkD3` will perform in the browser, so the trade-off
+can be measured rather than eyeballed:
+
+```{r sankey-serial-layouts, warning=FALSE}
+mixed_columns <- function(p) {
+  tab <- LUCIDus:::.sankey_columns(p)
+  bio <- if ("biomarker" %in% colnames(tab)) tab[, "biomarker"] else rep(0, nrow(tab))
+  sum(tab[, "lc"] > 0 & bio > 0)
+}
+
+do.call(rbind, lapply(c("aggregate", "features", "none", "per_stage"), function(m) {
+  p <- plot(serial_fit, omics = m, link_scale = "within_block")
+  tab <- LUCIDus:::.sankey_columns(p)
+  data.frame(omics = m,
+             nodes = nrow(p$x$nodes),
+             columns = nrow(tab),
+             mixed_columns = mixed_columns(p),
+             tallest_column = max(rowSums(tab)))
+}))
+```
+
+`"none"` is the default and draws the bare chain. `"aggregate"` adds one omics
+node per stage and layer. `"features"` keeps every feature as its own node and
+also avoids mixed columns, at the price of a terminal column as tall as the
+total feature count. `"per_stage"` is the layout the first serial-capable
+release used, kept reachable -- and it is the row with mixed columns.
+
+A chain this wide is more useful for checking structure than for reading
+individual effects: what you are looking for is that every stage is connected
+to the next, that no stage's clusters are orphaned, and that the
+stage-to-stage links do not vanish at the stages where missingness is
+heaviest. For per-coefficient reading, use the summary tables above, and
+`plot_cluster_omic_profile()` for what the clusters mean in the omics data.
 
 ## 9) Bootstrap Inference (Serial Model)
 

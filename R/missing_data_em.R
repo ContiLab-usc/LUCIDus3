@@ -1,3 +1,41 @@
+#' Warn about a high-missingness omics block, identifiably and muffleably
+#'
+#' Two problems with the previous inline \code{warning()} calls: the early
+#' branch's text named no layer or stage (and a parallel fit reached it once
+#' per layer, so the user could not tell which), and because \code{check_na()}
+#' runs inside every candidate fit the same advisory repeated once per tuning
+#' grid point, per random start, per bootstrap replicate. The condition now
+#' carries a class so callers that fit many models can muffle it after
+#' reporting it once (see \code{tune_lucid()}).
+#'
+#' @param cols The offending column names.
+#' @param label Context such as "layer 2" or "stage 1, layer 2", or
+#'   \code{NULL}.
+#' @return Invisibly \code{NULL}.
+#' @noRd
+.warn_high_missingness <- function(cols, label = NULL) {
+  where <- if (is.null(label)) "" else paste0(.capitalize_first(label), ": ")
+  warning(structure(
+    class = c("lucid_missingness_warning", "warning", "condition"),
+    list(message = paste0(where, "high missingness (>50%) in columns: ",
+                          paste(cols, collapse = ", "), "\n"),
+         call = NULL)
+  ))
+  invisible(NULL)
+}
+
+
+#' Capitalize the first character of a string
+#'
+#' @param x A character string.
+#' @return \code{x} with its first character upper-cased.
+#' @noRd
+.capitalize_first <- function(x) {
+  if (!length(x) || !nzchar(x)) return(x)
+  paste0(toupper(substring(x, 1, 1)), substring(x, 2))
+}
+
+
 #' @title Classify each subject's omics missingness pattern
 #' @description
 #' Assigns every subject to one of the three missingness categories the LUCID EM
@@ -24,8 +62,21 @@
 #' @param Z For \code{lucid_model = "early"}, an N by M omics matrix. For
 #'   \code{"parallel"}, a list of such matrices, one per layer, all with the same
 #'   number of rows; anything else is an error.
-#' @param lucid_model Either \code{"early"} or \code{"parallel"}. A serial fit
-#'   calls this once per stage rather than passing \code{"serial"} here.
+#' @param lucid_model \code{"early"} (a single matrix), \code{"parallel"} (a
+#'   list of matrices, one per layer) or \code{"serial"} (a list with one
+#'   element per stage, each a matrix or a list of matrices). \code{"serial"}
+#'   was added in 3.3.0; before that \code{check_na(Z, "serial")} was an
+#'   error. \code{estimate_lucid()} itself calls this per layer or per stage
+#'   with the corresponding single-block form, so a fit's own
+#'   \code{missing_summary} is assembled from those calls.
+#' @param label Optional context for the high-missingness warning, e.g.
+#'   \code{"layer 2"} or \code{"stage 1"}. Supplied automatically when
+#'   recursing, so a parallel or serial call names the block it warns about.
+#' @param warn Whether to raise the high-missingness warning. It carries the
+#'   condition class \code{"lucid_missingness_warning"}, so code that fits
+#'   many models (such as \code{\link{tune_lucid}}, which reports it once for
+#'   the whole grid) can muffle the repeats without touching any other
+#'   warning.
 #' @return For \code{"early"}, a list with \code{index} (an N by M logical matrix
 #'   that is \code{TRUE} where observed), \code{indicator_na} (the length-N
 #'   vector of codes 1, 2, 3 above), \code{impute_flag} (a single logical), and
@@ -41,16 +92,49 @@
 #'   \code{total_missing_prop}, the proportion of missing \emph{cells} pooled
 #'   over layers rather than the mean of per-layer rates, which would weight a
 #'   one-feature layer as heavily as a fifty-feature one.
+#'
+#'   For \code{"serial"}, \code{n_stages}, a \code{stage} list holding one
+#'   such result per stage (shaped per that stage's own type), and
+#'   \code{impute_flag} over stages.
 #' @seealso \code{\link{analyze_missing_pattern}} for the per-layer detail.
 #' @examples
 #' Z <- matrix(rnorm(200), nrow = 20)
 #' Z[1:2, 1] <- NA   # sporadic
 #' Z[20, ] <- NA     # listwise
 #' table(check_na(Z, lucid_model = "early")$indicator_na)
+#'
+#' # parallel: one block per layer, plus a cross-layer view
+#' Zp <- list(Z, matrix(rnorm(200), nrow = 20))
+#' check_na(Zp, lucid_model = "parallel")$cross_layer_summary$total_missing_prop
+#'
+#' # serial: one block per stage
+#' check_na(Zp, lucid_model = "serial")$n_stages
 #' @export
-check_na <- function(Z, lucid_model = c("early", "parallel")) {
+check_na <- function(Z, lucid_model = c("early", "parallel", "serial"),
+                    label = NULL, warn = TRUE) {
   lucid_model <- match.arg(lucid_model)
-  
+
+  if (lucid_model == "serial") {
+    # A serial Z is one element per stage, each a matrix (an early stage) or a
+    # list of matrices (a parallel stage).  There was no "serial" option at
+    # all, so check_na(Z, "serial") simply errored, even though a serial fit is
+    # exactly where a user most needs a per-stage missingness picture.
+    if (!is.list(Z)) {
+      stop("For a serial model, Z must be a list with one element per stage")
+    }
+    stages <- lapply(seq_along(Z), function(s) {
+      stage_model <- if (is.list(Z[[s]])) "parallel" else "early"
+      check_na(Z[[s]], lucid_model = stage_model,
+               label = paste0("stage ", s), warn = warn)
+    })
+    names(stages) <- paste0("Stage", seq_along(Z))
+    return(list(
+      n_stages = length(Z),
+      stage = stages,
+      impute_flag = vapply(stages, function(x) any(x$impute_flag), logical(1))
+    ))
+  }
+
   if (lucid_model == "early") {
     # Original functionality for early model
     missing_analysis <- analyze_missing_pattern(Z)
@@ -66,9 +150,8 @@ check_na <- function(Z, lucid_model = c("early", "parallel")) {
     })
     impute_flag <- sum(indicator_na == 2) != 0
     
-    if (length(missing_analysis$high_miss_cols) > 0) {
-      warning("High missingness (>50%) in columns: ", 
-              paste(missing_analysis$high_miss_cols, collapse=", "))
+    if (isTRUE(warn) && length(missing_analysis$high_miss_cols) > 0) {
+      .warn_high_missingness(missing_analysis$high_miss_cols, label)
     }
     
     return(list(
@@ -118,9 +201,11 @@ check_na <- function(Z, lucid_model = c("early", "parallel")) {
       impute_flags[i] <- sum(indicator_i == 2) != 0
       
       # Warning for high missingness
-      if (length(layer_analysis$high_miss_cols) > 0) {
-        warning(sprintf("Layer %d: High missingness (>50%%) in columns: %s", 
-                i, paste(layer_analysis$high_miss_cols, collapse=", ")))
+      if (isTRUE(warn) && length(layer_analysis$high_miss_cols) > 0) {
+        .warn_high_missingness(
+          layer_analysis$high_miss_cols,
+          paste0(if (is.null(label)) "" else paste0(label, ", "), "layer ", i)
+        )
       }
     }
     
@@ -207,9 +292,33 @@ summarize_missing_stats <- function(na_pattern, lucid_model = c("early", "parall
     prop_total_missing_cells = sapply(layer_summary, `[[`, "prop_total_missing_cells")
   )
 
+  # Cross-layer view.  check_na()'s own "parallel" branch computes this, but no
+  # fit ever reaches that branch (every internal call passes a single matrix),
+  # so the documented cross-layer summary never appeared on a fitted object.
+  # The joint pattern matters for parallel integration specifically: a subject
+  # missing one whole layer still contributes to every other layer's E-step,
+  # and only the joint counts show how many subjects are in that position.
+  pattern <- do.call(paste, c(lapply(na_pattern$indicator_na, as.character),
+                              list(sep = "-")))
+  all_index <- na_pattern$index
+  any_layer_listwise <- Reduce(`|`, lapply(na_pattern$indicator_na,
+                                           function(x) x == 3))
+  all_layers_listwise <- Reduce(`&`, lapply(na_pattern$indicator_na,
+                                            function(x) x == 3))
   return(list(
     n_layers = n_layers,
-    layer_summary = layer_df
+    layer_summary = layer_df,
+    cross_layer = list(
+      n_observations = nrow(all_index[[1]]),
+      features_per_layer = vapply(all_index, ncol, integer(1)),
+      # Pooled over CELLS, not the mean of per-layer rates, which would weight
+      # a one-feature layer like a fifty-feature one.
+      prop_total_missing_cells = sum(vapply(all_index, function(x) sum(!x), numeric(1))) /
+        sum(vapply(all_index, length, numeric(1))),
+      rows_missing_any_layer = sum(any_layer_listwise),
+      rows_missing_all_layers = sum(all_layers_listwise),
+      missing_pattern_counts = table(pattern)
+    )
   ))
 }
 
@@ -383,8 +492,10 @@ Istep_Z <- function(Z, p, mu, sigma, index, lucid_model) {
 #'   \code{mu}.
 #' @return The length-M vector \code{obs} with its missing entries replaced by
 #'   their conditional expectations; observed entries are unchanged.
-#' @seealso \code{\link{safe_impute}} for the cruder single-value filling used
-#'   to initialize the algorithm before any cluster model exists.
+#' @seealso \code{\link{safe_impute}}, a user-facing single-value filler.
+#'   Note it is NOT what initializes this algorithm: that is \code{init_impute}
+#'   (\code{fill_data_lod()} or \code{mclust::imputeData}), and nothing in
+#'   the package calls \code{safe_impute()}.
 #' @noRd
 fill_data <- function(obs, mu, sigma, p, index, lucid_model) {
   # Input validation
@@ -478,4 +589,127 @@ fill_data_lod <- function(Z_vec) {
     }
   }
   return(Z_vec)
+}
+
+
+#' Count subjects entering each serial stage with no upstream omics information
+#'
+#' From stage 2 onward a serial stage's "exposure" is the previous stage's
+#' posterior cluster probabilities. A subject whose omics block was entirely
+#' missing at that previous stage got a posterior there driven only by the
+#' stage's own predictors, yet it is carried into the next stage as a
+#' fully-weighted measured predictor, with nothing marking it as
+#' uninformative. This counts those subjects per stage so the fit can report
+#' them.
+#'
+#' @param Z A serial model's \code{Z} (one element per stage; a matrix, or a
+#'   list of matrices for a parallel stage).
+#' @param n_stage Number of stages.
+#' @return A list with \code{by_stage}, a data frame of \code{stage} and
+#'   \code{rows_no_omics} (subjects entirely missing at that stage), and
+#'   \code{into_next_stage}, a named vector over the \eqn{m - 1} transitions
+#'   giving how many such subjects enter the following stage as a
+#'   fully-weighted pseudo-exposure. Reported per transition rather than per
+#'   stage so there is no not-applicable entry for the final stage.
+#' @noRd
+.serial_carried_forward <- function(Z, n_stage) {
+  no_omics <- vapply(seq_len(n_stage), function(s) {
+    zs <- Z[[s]]
+    mats <- if (is.list(zs)) lapply(zs, as.matrix) else list(as.matrix(zs))
+    # Entirely missing at this stage = no observed value in ANY of its layers.
+    all_missing <- Reduce(`&`, lapply(mats, function(m) rowSums(!is.na(m)) == 0L))
+    sum(all_missing)
+  }, numeric(1))
+  into_next <- if (n_stage > 1L) {
+    stats::setNames(no_omics[-n_stage],
+                    paste0("Stage", seq_len(n_stage - 1L), "->Stage",
+                           seq_len(n_stage - 1L) + 1L))
+  } else {
+    numeric(0)
+  }
+  list(
+    by_stage = data.frame(stage = seq_len(n_stage), rows_no_omics = no_omics),
+    into_next_stage = into_next
+  )
+}
+
+
+#' Score a fit's own imputation, without keeping a copy of the raw data
+#'
+#' \code{\link{check_imputation_quality}} existed but nothing ever called it,
+#' so no fit scored its own imputation. Comparing imputed against observed
+#' values needs to know which cells were missing, and \code{na_pattern$index}
+#' already records exactly that -- so the raw input matrix does not have to be
+#' carried through the whole EM loop just to be compared at the end.
+#'
+#' @param Z_imputed The fitted (imputed) omics matrix.
+#' @param index The \code{TRUE}-where-observed logical matrix from
+#'   \code{\link{check_na}}.
+#' @return The \code{\link{check_imputation_quality}} result, or \code{NULL}
+#'   if nothing was imputed.
+#' @noRd
+imputation_quality_from_index <- function(Z_imputed, index) {
+  if (is.null(Z_imputed) || is.null(index)) return(NULL)
+  Z_imputed <- as.matrix(Z_imputed)
+  if (!all(dim(Z_imputed) == dim(index))) return(NULL)
+  # Imputed cells are the ones that were not observed and are not still NA
+  # (listwise-missing rows are deliberately left NA and were never imputed).
+  filled <- !index & !is.na(Z_imputed)
+  if (!any(filled)) return(NULL)
+  original <- Z_imputed
+  original[filled] <- NA
+  check_imputation_quality(original, Z_imputed)
+}
+
+
+#' Attach an imputation-quality score to a fit's missing-data summary
+#'
+#' Reports the score the fit computed on its own imputation, and warns when it
+#' fails the checks \code{\link{check_imputation_quality}} applies (imputed
+#' values more than 2 observed SDs from the observed mean, or an imputed
+#' spread outside 0.3-3x the observed one). Without this the score existed as
+#' an exported function nobody called, and a fit whose imputation went badly
+#' wrong reported nothing at all.
+#'
+#' @param summary_obj The \code{\link{summarize_missing_stats}} result.
+#' @param Z The fitted omics data (a matrix, or list of matrices).
+#' @param index The observed-cell indicator(s), matching \code{Z}'s shape.
+#' @param lucid_model "early" or "parallel".
+#' @return \code{summary_obj} with an \code{imputation_quality} element added
+#'   when anything was imputed.
+#' @noRd
+.attach_imputation_quality <- function(summary_obj, Z, index, lucid_model) {
+  q <- if (lucid_model == "early") {
+    imputation_quality_from_index(Z, index)
+  } else {
+    per_layer <- lapply(seq_along(Z), function(i) {
+      imputation_quality_from_index(Z[[i]], index[[i]])
+    })
+    names(per_layer) <- if (is.null(names(Z))) {
+      paste0("Layer", seq_along(Z))
+    } else {
+      names(Z)
+    }
+    if (all(vapply(per_layer, is.null, logical(1)))) NULL else per_layer
+  }
+  if (is.null(q)) return(summary_obj)
+
+  flag <- function(x, where) {
+    if (is.null(x) || isTRUE(x$is_valid)) return(invisible(NULL))
+    warning("Imputation-quality check failed", where, ": ",
+            if (is.null(x$warning)) "see fit$missing_summary$imputation_quality" else x$warning,
+            " (standardized mean difference ", format(x$mean_diff, digits = 3),
+            ", SD ratio ", format(x$sd_ratio, digits = 3),
+            "). The imputed omics values differ markedly from the observed ",
+            "ones, so treat cluster means for the affected features with care.",
+            call. = FALSE)
+    invisible(NULL)
+  }
+  if (lucid_model == "early") {
+    flag(q, "")
+  } else {
+    for (nm in names(q)) flag(q[[nm]], paste0(" for ", nm))
+  }
+  summary_obj$imputation_quality <- q
+  summary_obj
 }

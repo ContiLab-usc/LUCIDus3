@@ -4,15 +4,35 @@
 \alias{check_na}
 \title{Classify each subject's omics missingness pattern}
 \usage{
-check_na(Z, lucid_model = c("early", "parallel"))
+check_na(
+  Z,
+  lucid_model = c("early", "parallel", "serial"),
+  label = NULL,
+  warn = TRUE
+)
 }
 \arguments{
 \item{Z}{For \code{lucid_model = "early"}, an N by M omics matrix. For
 \code{"parallel"}, a list of such matrices, one per layer, all with the same
 number of rows; anything else is an error.}
 
-\item{lucid_model}{Either \code{"early"} or \code{"parallel"}. A serial fit
-calls this once per stage rather than passing \code{"serial"} here.}
+\item{lucid_model}{\code{"early"} (a single matrix), \code{"parallel"} (a
+list of matrices, one per layer) or \code{"serial"} (a list with one
+element per stage, each a matrix or a list of matrices). \code{"serial"}
+was added in 3.3.0; before that \code{check_na(Z, "serial")} was an
+error. \code{estimate_lucid()} itself calls this per layer or per stage
+with the corresponding single-block form, so a fit's own
+\code{missing_summary} is assembled from those calls.}
+
+\item{label}{Optional context for the high-missingness warning, e.g.
+\code{"layer 2"} or \code{"stage 1"}. Supplied automatically when
+recursing, so a parallel or serial call names the block it warns about.}
+
+\item{warn}{Whether to raise the high-missingness warning. It carries the
+condition class \code{"lucid_missingness_warning"}, so code that fits
+many models (such as \code{\link{tune_lucid}}, which reports it once for
+the whole grid) can muffle the repeats without touching any other
+warning.}
 }
 \value{
 For \code{"early"}, a list with \code{index} (an N by M logical matrix
@@ -30,6 +50,10 @@ distinguished from those missing scattered features in several) and
 \code{total_missing_prop}, the proportion of missing \emph{cells} pooled
 over layers rather than the mean of per-layer rates, which would weight a
 one-feature layer as heavily as a fifty-feature one.
+
+For \code{"serial"}, \code{n_stages}, a \code{stage} list holding one
+such result per stage (shaped per that stage's own type), and
+\code{impute_flag} over stages.
 }
 \description{
 Assigns every subject to one of the three missingness categories the LUCID EM
@@ -58,6 +82,13 @@ Z <- matrix(rnorm(200), nrow = 20)
 Z[1:2, 1] <- NA   # sporadic
 Z[20, ] <- NA     # listwise
 table(check_na(Z, lucid_model = "early")$indicator_na)
+
+# parallel: one block per layer, plus a cross-layer view
+Zp <- list(Z, matrix(rnorm(200), nrow = 20))
+check_na(Zp, lucid_model = "parallel")$cross_layer_summary$total_missing_prop
+
+# serial: one block per stage
+check_na(Zp, lucid_model = "serial")$n_stages
 }
 \seealso{
 \code{\link{analyze_missing_pattern}} for the per-layer detail.

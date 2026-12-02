@@ -26,7 +26,7 @@ test_that("list-wise rows stay NA under every initializer (D7)", {
   sp <- which(rowSums(is.na(d$Z)) > 0 & rowSums(is.na(d$Z)) < ncol(d$Z))
   skip_if(length(lw) == 0 || length(sp) == 0, "need both patterns present")
   for (init in c("mix", "lod")) {
-    if (init == "mix" && !requireNamespace("mix", quietly = TRUE)) next
+    if (init == "mix" && !nzchar(system.file(package = "mix"))) next
     fit <- suppressMessages(lucid(G = d$G, Z = d$Z, Y = d$Y, lucid_model = "early",
                                   family = "normal", K = 2, init_impute = init,
                                   init_omic.data.model = "VVV"))

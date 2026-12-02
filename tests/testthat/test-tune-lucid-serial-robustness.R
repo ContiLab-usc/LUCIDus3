@@ -37,9 +37,12 @@ test_that("a K = 1 candidate in the serial grid is skipped, not fatal", {
 
   expect_false(is.null(tune))
   expect_s3_class(tune$model_opt, "lucid_serial")
-  # the failed candidate is recorded as NA, not silently dropped or fatal
-  # (tune_K is a list-matrix here, since its K columns hold per-stage vectors)
-  bic_col <- unlist(tune$tune_K[, "bic"])
+  # the failed candidate is recorded as NA, not silently dropped or fatal.
+  # The serial tuning table gained named columns in 3.3.0 (it was an unnamed
+  # one-column list-matrix plus `bic`), so the BIC column is now `BIC`.
+  expect_true(all(c("K", "Rho_G", "Rho_Z_Mu", "Rho_Z_Cov", "BIC") %in%
+                    colnames(tune$tune_K)))
+  bic_col <- unlist(tune$tune_K[, "BIC"])
   expect_true(any(is.na(bic_col)))
   expect_true(any(is.finite(bic_col)))
 })
@@ -59,7 +62,10 @@ test_that("all candidates failing in the serial grid gives one clear error", {
         seed = 5501
       )
     ),
-    "fails to converge"
+    # Every candidate failed for the same structural reason (K = 1), and the
+    # message now says so instead of blaming the tuning grid -- a user told to
+    # "try different tuning parameters" would never fix their K.
+    "structural rather than numerical"
   )
 })
 

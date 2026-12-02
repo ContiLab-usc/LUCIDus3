@@ -451,6 +451,16 @@ summary(early_bin$fit_refit, boot.se = early_bin$boot)
 Every bootstrap CI table now also carries an odds-ratio view (`OR`, `OR_lower`,
 `OR_upper`) alongside the coefficient-scale columns and `sig`, and the
 exposure/assignment `(3) E` table includes its intercept and covariate rows.
+Two things to keep in mind when reading those columns. The `OR` column is the
+elementwise `exp()` of the coefficient column, so on the **intercept** row it
+is a baseline odds, not an odds ratio -- `sig` is always assessed on the
+coefficient scale, where the null is a single 0. And the normal-theory limits
+are bias-corrected (`boot::norm.ci` centres them on `2*t0 - mean(t)`), so they
+need not bracket the printed estimate; that is the method rather than an
+inconsistency, and as of 3.3.0 `summary()` prints a short note above the tables
+saying so, together with the confidence level used. A `sig` of `"NA"` means no
+interval could be formed for that parameter at all, which used to print as a
+blank and so looked like "tested, not significant".
 `R = 30` keeps the vignette fast; a real analysis needs `R` in the hundreds. A
 poorly identified coefficient -- the exposure-model intercept, or a covariate
 nearly collinear with cluster membership -- can show a very wide or off-centre
@@ -545,6 +555,78 @@ model and easy to miss. For a **normal** outcome, the early model estimates a
 whereas the parallel model estimates a **single pooled** standard deviation
 across the joint cluster configuration. For a **binary** outcome neither exists.
 So if you are comparing dispersion across model types, compare like with like.
+
+### 8.4 Diagnosing extreme odds ratios: separation and `outcome_penalty = "firth"`
+
+A binary outcome introduces a failure mode a continuous one cannot: if a
+latent cluster ends up almost perfectly aligned with `Y` -- everyone in the
+cluster shares (or nearly shares) the same outcome value -- the `X -> Y`
+logistic fit has no finite maximum-likelihood solution in the usual sense.
+The coefficient keeps growing without bound as the model chases a perfect
+fit, and `glm()` reports back a technically-finite but wildly extreme
+estimate: a log-odds of 20, 30, or more, i.e. an odds ratio in the
+billions, with a bootstrap interval spanning just as many orders of
+magnitude. This is called **(quasi-)complete separation**, and at small
+`N` it is a real, expected risk -- not a sign that `estimate_lucid()` is
+broken. It is, if anything, a symptom of LUCID doing exactly its job: it
+found a cluster that predicts the outcome almost perfectly.
+
+Two things make this easy to miss. First, unlike a fitted probability
+mechanically stuck at 0/1, the responsibility weights `estimate_lucid()`
+optimizes over are continuous, so R's own `glm()` diagnostics for
+separation (`"algorithm did not converge"`, `"fitted probabilities
+numerically 0 or 1 occurred"`) frequently do not fire even when the
+resulting coefficient is enormous. Second, an odds ratio is easy to skim
+past on a printed table without noticing quite how large it is.
+
+`estimate_lucid()` now checks for this directly, independent of `glm()`'s
+own diagnostics: if any cluster's outcome coefficient exceeds `|log-odds| =
+10` (an odds ratio past ~22,000 -- implausible for a real effect), it warns
+once per finished fit, naming the mechanism. A small, deliberately
+separating example shows both the warning and the fix:
+
+```{r separation-demo, warning=TRUE}
+set.seed(2026)
+n_sep <- 40
+G_sep <- matrix(rnorm(n_sep * 2), n_sep, 2)
+Z_sep <- matrix(rnorm(n_sep * 4), n_sep, 4)
+grp_sep <- rep(c(0, 1), each = n_sep / 2)
+Z_sep[, 1] <- Z_sep[, 1] + 6 * grp_sep         # clusters track `grp_sep` closely
+Y_sep <- grp_sep
+Y_sep[sample(n_sep, 1)] <- 1 - Y_sep[sample(n_sep, 1)]  # one flipped label
+
+fit_sep <- estimate_lucid(
+  G = G_sep, Z = Z_sep, Y = matrix(Y_sep, ncol = 1),
+  lucid_model = "early", family = "binary", K = 2,
+  seed = 1, max_itr = 40, max_tot.itr = 80, tol = 1e-4
+)
+exp(fit_sep$res_Gamma$beta)  # the "LC2" odds ratio is the giveaway
+```
+
+`outcome_penalty = "firth"` refits the same outcome model with Firth's
+penalized-likelihood logistic regression (via the `logistf` package)
+instead of plain `glm()`. Firth's penalty keeps every coefficient finite
+and well-behaved under separation, at the cost of a small, principled bias
+toward the null on *every* outcome coefficient -- not just the one that
+would otherwise blow up. No warning fires because there is nothing left to
+warn about:
+
+```{r separation-firth, warning=TRUE}
+fit_firth <- estimate_lucid(
+  G = G_sep, Z = Z_sep, Y = matrix(Y_sep, ncol = 1),
+  lucid_model = "early", family = "binary", K = 2,
+  seed = 1, max_itr = 40, max_tot.itr = 80, tol = 1e-4,
+  outcome_penalty = "firth"
+)
+exp(fit_firth$res_Gamma$beta)
+```
+
+The same `outcome_penalty` argument works for the parallel model type and
+for a serial model's final (outcome-bearing) stage; it is rejected with a
+clear error for `family = "normal"`, which has no equivalent separation to
+correct for. `boot_lucid()` picks up whichever `outcome_penalty` the model
+was fit with automatically -- there is nothing extra to pass when
+bootstrapping a Firth-fit model.
 
 ## 9) Serial Model Tutorial A (All-Early Stages): Binary Outcome
 
@@ -725,8 +807,25 @@ sankey_early_bin <- plot(early_bin$fit_refit)
 sankey_early_bin
 ```
 
-As in the continuous case, `plot()` on a parallel or serial fit currently
-raises an error by design -- not implemented yet.
+As of 3.3.0 `plot()` works on a parallel or serial fit too (both previously
+raised "still under development"). A parallel diagram draws exposures into each
+layer's own clusters and every layer's clusters into the shared outcome; a
+serial diagram follows the chain of stages, with each stage's transition
+coefficients as the links between consecutive cluster sets, and **its omics
+features not drawn by default** so the chain's columns stay clean (see the
+companion vignette's section 14, or `?plot.lucid_serial`; `omics =
+"aggregate"` brings them back as one node per stage). For a binary outcome
+those final cluster -> outcome links are log-odds effects.
+
+```{r sankey-binary-parallel-serial}
+plot(parallel_bin$fit_refit)
+
+# Serial defaults: the chain alone, with widths scaled within block (the
+# transition coefficients regress on a posterior probability in [0, 1] and
+# would otherwise dwarf every other block). See the companion vignette's
+# section 14 for the full explanation.
+plot(serial_ae_bin$fit_refit)
+```
 
 `plot_cluster_omic_profile()` -- which shows *what the clusters are*, via
 their fitted omics means -- is unaffected by outcome family entirely: `res_Mu`

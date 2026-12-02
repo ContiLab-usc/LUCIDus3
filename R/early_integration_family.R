@@ -53,12 +53,16 @@ normal <- function(K, ...) {
 #' logistic \eqn{X \to Y} model.
 #'
 #' @param K Number of latent clusters.
+#' @param outcome_penalty \code{"none"} (default, plain \code{glm()}) or
+#'   \code{"firth"} (Firth's penalized-likelihood logistic regression, via
+#'   \pkg{logistf}) for the outcome M-step. See
+#'   \code{\link{fit_early_outcome}}.
 #' @param ... Unused; present so \code{normal}/\code{binary} share a call
 #'   signature at the dispatch site.
 #' @return A list: \code{n.par}, \code{initial.gamma}, \code{f.pYgX},
 #'   \code{f.maxY}, \code{f.switch}.
 #' @noRd
-binary <- function(K, ...) {
+binary <- function(K, outcome_penalty = "none", ...) {
   initial.gamma <- function(K, dimCoY) {
     early_gamma_from_levels(
       cluster_effect = stats::runif(K, min = -1, max = 1),
@@ -81,7 +85,8 @@ binary <- function(K, ...) {
   }
 
   f.maxY <- function(Y, r, CoY, K, CoYnames) {
-    fit_early_outcome(Y, r, CoY, K, CoYnames, family = "binary")
+    fit_early_outcome(Y, r, CoY, K, CoYnames, family = "binary",
+                      outcome_penalty = outcome_penalty)
   }
 
   f.switch <- function(beta, mu, sigma, gamma, K) {

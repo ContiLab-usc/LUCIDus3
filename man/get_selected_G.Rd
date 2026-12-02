@@ -16,20 +16,43 @@ selection to return (an integer index or a layer name). If \code{NULL}
 layer) -- ignored for early and serial.}
 }
 \value{
-A named logical vector, one entry per exposure, \code{TRUE} where
-retained.
+A named logical vector, one entry per exposure \emph{as supplied},
+\code{TRUE} where retained. On a fit made without any penalty every
+entry is \code{TRUE}.
 }
 \description{
-Reads \code{model$select$selectG} (or, for a serial model, stage 1's own
-selection), auto-detecting the model type from \code{class(model)}. Stage
-1 is the only stage in a serial chain whose "G" is the cohort's actual
-exposures -- from stage 2 on, "G" is the previous stage's posterior
-cluster probabilities, so there is nothing there for an exposure-selection
-result to describe (see \code{\link{estimate_lucid}}'s \code{@return} for
-the full rationale). This is exactly the same field \code{estimate_lucid()}
-already returns; this function only adds the class-based dispatch and the
-union/per-layer/per-stage bookkeeping so a caller doesn't have to.
+Reports the exposure selection \strong{in the original feature space}: one
+entry per exposure as supplied, \code{FALSE} where the penalty dropped it.
 }
+\details{
+It reads \code{model$selection} when present -- the record
+\code{\link{lucid}} writes after refitting unpenalized on the surviving
+features -- and falls back to \code{model$select} for
+\code{\link{estimate_lucid}} output, which is never refit. The
+distinction matters: after the refit, \code{model$select} describes the
+\emph{reduced} dimensions and is all \code{TRUE}, so reading it reported
+"nothing was dropped" on exactly the fits where something was. (Before
+3.3.0 this function read \code{select}, and \code{selection} had no
+readers at all.)
+}
+\section{Degenerate selections}{
+
+A penalty large enough to retain too little to fit is handled by refitting on
+the whole block, which leaves the recorded mask describing what the
+\emph{penalty} did rather than what the returned model used -- all
+\code{FALSE} for a fit that used every feature. When that happened, this
+function warns and sets \code{attr(, "degenerate")} to \code{TRUE} on its
+result, and the warning names the largest penalty that would have retained
+something (from \code{glmnet}'s own \code{lambda} path, for exposures).
+\code{summary()} reports the same thing, and \code{$selection} carries
+\code{degenerate_G}, \code{degenerate_Z} and the per-block
+\code{degenerate_Z_blocks}.
+For a serial model this is stage 1's selection. Stage 1 is the only stage
+whose "G" is the cohort's actual exposures -- from stage 2 on, "G" is the
+previous stage's posterior cluster probabilities, so there is nothing there
+for an exposure-selection result to describe.
+}
+
 \examples{
 idx <- 1:200
 G <- sim_data$G[idx, ]

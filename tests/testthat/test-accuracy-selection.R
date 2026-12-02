@@ -113,7 +113,18 @@ test_that("lucid() refits the selected model without a penalty", {
   expect_false(is.null(fit$selection))
   # `select` describes the refit dimensions, `selection` the original inputs
   expect_equal(length(fit$selection$selectG), ncol(d$G))
-  expect_equal(ncol(fit$res_Beta) - 1L, sum(fit$selection$selectG))
+  # On this data Rho_G = 0.05 is strong enough that the lasso zeroes EVERY
+  # exposure. There is then nothing to refit on, so lucid() keeps them all and
+  # flags it -- `selection` records the honest all-FALSE mask rather than
+  # overwriting it with all-TRUE, which earlier versions did silently and which
+  # made this degenerate case indistinguishable from "the penalty dropped
+  # nothing". The refit-dimension invariant therefore has two branches.
+  if (isTRUE(fit$selection$degenerate_G)) {
+    expect_false(any(fit$selection$selectG))
+    expect_equal(ncol(fit$res_Beta) - 1L, ncol(d$G))
+  } else {
+    expect_equal(ncol(fit$res_Beta) - 1L, sum(fit$selection$selectG))
+  }
   # `Rho` keeps the tuned penalty as metadata -- it records what produced the
   # selection, not what the refit ran with, and `selection$Rho` agrees.
   expect_equal(fit$Rho$Rho_G, 0.05)

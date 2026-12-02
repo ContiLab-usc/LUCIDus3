@@ -8,7 +8,7 @@
 [![](https://raw.githubusercontent.com/USCbiostats/badges/master/tommy-image-badge.svg)](https://image.usc.edu)
 <!-- badges: end -->
 
-This repository contains the source code for LUCIDus Version 3.2.1. The
+This repository contains the source code for LUCIDus Version 3.3.1. The
 **LUCIDus** package implements the statistical method LUCID originally
 proposed in the research paper [A Latent Unknown Clustering Integrating
 Multi-Omics Data (LUCID) with Phenotypic
@@ -18,10 +18,15 @@ clustering by using multi-view data, including genetic or environmental
 exposures, single-layer omics data, and with/without outcome.
 **LUCIDus** features variable selection, incorporating missingness in
 omics data, visualization of the LUCID model via Sankey diagram,
-bootstrap inference, and functions for tuning model parameters. The
-missing data imputation mechanism was introduced in [An extension of
-latent unknown clustering integrating multi-omics data (LUCID)
-incorporating incomplete omics
+bootstrap inference, and functions for tuning model parameters. Since
+version 3.3.0, **all five of those features work for all three
+integration strategies** – early, parallel and serial – for both a
+continuous and a binary outcome. (Earlier versions, including the one
+described in the *R Journal* paper, restricted variable selection,
+bootstrap confidence intervals and Sankey plotting to early
+integration.) The missing data imputation mechanism was introduced in
+[An extension of latent unknown clustering integrating multi-omics data
+(LUCID) incorporating incomplete omics
 data](https://doi.org/10.1093/bioadv/vbae123)(*Bioinformatics
 Advances*,2024). We then extended the single-omic LUCID model to
 multi-omics in this research paper [LUCIDus: An R Package For
@@ -37,6 +42,12 @@ integration), LUCID in parallel (intermediate integration), and LUCID in
 serial (late integration). The following DAG illustrates the three
 different LUCID models for three integration strategies.
 
+One API note worth knowing up front: `estimate_lucid()` accepts the
+per-layer cluster counts as a plain vector, `K = c(2, 2, 2)`, while
+`lucid()` requires a list, `K = list(2, 2, 2)`, and errors otherwise
+(“For using lucid() for LUCID in parallel, K should be a list!”). The
+examples below use whichever form the function they call expects.
+
 <p align="center">
 
 <img src="./figure/fig1-1.png" width="600">
@@ -48,8 +59,7 @@ Lab](https://contilab.usc.edu/about/) to learn more.
 
 ## Installation
 
-You can install the development version of LUCIDus 3.2.1 from R CRAN
-with:
+You can install LUCIDus from CRAN with:
 
 ``` r
 install.packages("LUCIDus")
@@ -57,11 +67,56 @@ install.packages("LUCIDus")
 
 ## Workflow
 
-The following figure illustrates the workflow of LUCIDus 3.2.1.
+The following figure illustrates the workflow of LUCIDus 3.3.1.
 <p align="center">
 
 <img src="./figure/fig2-1.png" width="600">
 </p>
+
+## What’s new in 3.3.1
+
+3.3.1 merges the 3.3.0 correctness and parity release with fixes for
+**serial LUCID fitted without the outcome** (`useY = FALSE`) and its
+bootstrap:
+
+- **Unattenuated outcome effects for `useY = FALSE`.**
+  `outcome_method = "auto"` (the default) regresses Y on the posterior
+  cluster probabilities when the clusters are estimated without Y. The
+  3.2.0-3.3.0 weighted estimator shrank the effect towards zero.
+- **Labels that do not depend on the outcome.** Every model or stage
+  fitted without Y is ordered by cluster size, with cluster 1, the
+  reference, the largest. Fitting the same serial model to several
+  outcomes gives identical clusters and labels. `predict_lucid()` also
+  no longer uses Y for such a model.
+- **Stable, honest bootstrap intervals.** `boot_lucid()` warm-starts
+  each replicate from the fitted model (`boot_init = "reference"`),
+  aligns labels by posterior overlap, and reports cluster stability per
+  stage and layer (adjusted Rand index, size spread, mode switches). It
+  also accepts fixed resamples (`boot_indices`) and runs on several
+  cores with results that do not depend on the core count.
+  `boot_lucid_table()` returns a tidy table of estimates, percentile CIs
+  and sign agreement.
+- **Separation.** `Beta_ridge` keeps the exposure-to-cluster and
+  stage-to-stage coefficients finite when a cluster is almost perfectly
+  predicted, and fits flag suspected separation.
+
+A recommended serial workflow:
+
+``` r
+fit <- estimate_lucid(lucid_model = "serial", G = G, Z = Z, Y = Y, K = K,
+                      CoG = Cov, CoY = Cov, family = "normal", useY = FALSE,
+                      Beta_ridge = 0.05, n_starts = 5)
+set.seed(1)
+idx <- replicate(200, sample(nrow(G), replace = TRUE), simplify = FALSE)
+bt  <- boot_lucid(G = G, Z = Z, Y = Y, CoG = Cov, CoY = Cov, model = fit,
+                  boot_indices = idx, boot_init = "reference",
+                  boot_n_starts = 4, ncores = 4)
+bt$stability$units        # cluster stability per stage x layer
+boot_lucid_table(bt, fit) # estimates, CIs, sign agreement
+```
+
+See `NEWS.md` for the full list, including the changes in default
+behaviour.
 
 ## Usage
 
@@ -249,8 +304,9 @@ summary(fit)
 #>     Layer 3 multi-cluster: 10
 #> 
 #> Model fit statistics
-#>   Log-likelihood         : -16169.04
-#>   BIC                    : 34808.55
+#>   Log-likelihood         : -16418.39
+#>   BIC                    : 35307.24
+#>     basis: Eq 13, unstructured covariance count; not comparable across lucid_model
 #>   Number of parameters   : 409
 #> 
 #> Regularization
@@ -260,75 +316,82 @@ summary(fit)
 #> 
 #> Detailed parameter estimates
 #> (1) Y (continuous outcome): intercept, effects of each non-reference latent cluster for each layer of Y (and effect of covariates if included) 
-#>                   Gamma
-#> (Intercept) -0.82350744
-#> Layer1_LC2   0.95020537
-#> Layer2_LC2   0.19542997
-#> Layer3_LC2   0.47724613
-#> age         -0.00863345
-#> sex          0.02341732
+#>                    Gamma
+#> (Intercept) -0.921581367
+#> Layer1_LC2   0.887412790
+#> Layer2_LC2   0.451635404
+#> Layer3_LC2   0.145215632
+#> age          0.020479804
+#> sex         -0.004438508
+#>     Residual SD            : 0.8733
 #> 
 #> (2) Z: mean of omics data for each latent cluster of each layer 
 #> Layer 1
 #> 
 #>               mu_cluster1 mu_cluster2
-#> cg_GRHL3       0.18408265 -0.36284441
-#> cg_BTF3L4      0.06723869 -0.17541351
-#> cg_AL358472.7  0.17008486 -0.36863454
-#> cg_HDGF        0.21746220 -0.36714732
-#> cg_TDRD5       0.25376985 -0.36018991
-#> cg_CSRNP3      0.08050203 -0.09532648
-#> cg_HSPD1       0.17490777 -0.26096784
-#> cg_EPM2AIP1   -0.13860873  0.34406638
-#> cg_AC025171.1  0.34470233 -0.44257881
-#> cg_VTRNA1_3   -0.11214165  0.08113805
+#> cg_GRHL3        0.2600272  -0.3348435
+#> cg_BTF3L4       0.2074475  -0.2679975
+#> cg_AL358472.7   0.2269111  -0.3233298
+#> cg_HDGF         0.2159952  -0.2557432
+#> cg_TDRD5        0.2006832  -0.1923765
+#> cg_CSRNP3       0.1867996  -0.1670480
+#> cg_HSPD1        0.3116114  -0.3137533
+#> cg_EPM2AIP1    -0.1559072   0.2703346
+#> cg_AC025171.1   0.2982689  -0.2487247
+#> cg_VTRNA1_3    -0.2492034   0.1799058
 #> 
 #> Layer 2
 #> 
 #>                   mu_cluster1 mu_cluster2
-#> tc_TC01006069_nc -0.522270317  0.47930061
-#> tc_SLC9A4        -0.006309301  0.01450134
-#> tc_RAB6C_AS1     -0.041387945 -0.02026131
-#> tc_LOC100129029   0.153725322 -0.04718847
-#> tc_BRE           -0.088592471  0.10032251
-#> tc_TC03001220_nc -0.361877314  0.28246497
-#> tc_TC04002114_nc -0.128442683  0.11614619
-#> tc_TC04002369_nc -0.375653735  0.52775346
-#> tc_BEND4         -0.255524235  0.16054010
-#> tc_SLC9A3         0.202163670 -0.03271405
+#> tc_TC01006069_nc -0.247710828   0.4024060
+#> tc_SLC9A4         0.196575694  -0.3360925
+#> tc_RAB6C_AS1     -0.285416557   0.4202819
+#> tc_LOC100129029  -0.002019591   0.1464135
+#> tc_BRE            0.113322018  -0.1798971
+#> tc_TC03001220_nc -0.259948760   0.3652179
+#> tc_TC04002114_nc -0.103523349   0.1719346
+#> tc_TC04002369_nc -0.080037398   0.3734979
+#> tc_BEND4         -0.224420105   0.2754152
+#> tc_SLC9A3         0.316599585  -0.3311861
 #> 
 #> Layer 3
 #> 
-#>                mu_cluster1  mu_cluster2
-#> miR.101.3p     0.031111557  0.064610758
-#> miR.125a.5p   -0.153728401  0.079688810
-#> miR.125b.1.3p  0.039869641  0.040503869
-#> miR.127.3p    -0.415405400  0.314634153
-#> miR.140.5p     0.312852637 -0.009306536
-#> miR.142.3p    -0.102400018  0.086767597
-#> miR.144.5p    -0.005121102  0.027388439
-#> miR.19a.3p    -0.276896191  0.165091012
-#> miR.19b.3p    -0.126646333  0.128221532
-#> miR.21.5p      0.003262879  0.055314865
+#>               mu_cluster1 mu_cluster2
+#> miR.101.3p    -1.00724017  0.33154407
+#> miR.125a.5p   -0.47491904  0.13614235
+#> miR.125b.1.3p  0.08458535  0.02876545
+#> miR.127.3p    -0.35954698  0.21458718
+#> miR.140.5p    -0.44108658  0.22507940
+#> miR.142.3p    -0.68720751  0.21716691
+#> miR.144.5p    -0.69630075  0.20387729
+#> miR.19a.3p    -0.69420718  0.22219739
+#> miR.19b.3p    -0.65408120  0.23596264
+#> miR.21.5p     -0.64500898  0.21832305
 #> 
-#> (3) E: intercept and odds ratio of being assigned to each latent cluster for each exposure for each layer 
+#> (3) E: intercept and odds ratio of being assigned to each latent cluster for each exposure for each layer
 #> Layer 1
 #> 
-#>                                beta        OR
-#> (Intercept).cluster2      2.4308007 11.367981
-#> mercury_exposure.cluster2 0.9694861  2.636589
+#>                                 beta         OR
+#> (Intercept).cluster2       2.5689810 13.0525171
+#> mercury_exposure.cluster2  0.7650081  2.1490118
+#> age.cluster2              -0.3408516  0.7111645
+#> sex.cluster2              -0.1476711  0.8627149
 #> 
 #> Layer 2
 #> 
-#>                                 beta       OR
-#> (Intercept).cluster2      -1.0848810 0.337942
-#> mercury_exposure.cluster2  0.4478715 1.564978
+#>                                  beta        OR
+#> (Intercept).cluster2       0.62204687 1.8627369
+#> mercury_exposure.cluster2  1.07982832 2.9441740
+#> age.cluster2              -0.18477025 0.8312952
+#> sex.cluster2               0.04014996 1.0409669
 #> 
 #> Layer 3
 #> 
-#>                                 beta        OR
-#> (Intercept).cluster2      -0.1489437 0.8616176
-#> mercury_exposure.cluster2 -0.0522552 0.9490866
+#>                                  beta        OR
+#> (Intercept).cluster2       0.88239232 2.4166743
+#> mercury_exposure.cluster2 -0.27352842 0.7606907
+#> age.cluster2               0.05988251 1.0617118
+#> sex.cluster2               0.09030780 1.0945111
 ```
 
 `summary()` reports, per layer: the model specification, the exposure’s
@@ -341,14 +404,14 @@ model with no further input:
 # Each subject's hard cluster assignment, one vector per layer.
 str(get_cluster_assignment(fit))
 #> List of 3
-#>  $ : num [1:420] 1 1 1 2 1 1 1 1 2 2 ...
-#>  $ : num [1:420] 2 2 2 1 2 1 2 2 2 2 ...
-#>  $ : num [1:420] 2 1 2 1 2 1 1 1 2 2 ...
+#>  $ : num [1:420] 2 1 2 2 2 1 1 1 2 2 ...
+#>  $ : num [1:420] 2 1 1 1 1 1 2 1 1 2 ...
+#>  $ : num [1:420] 2 2 2 1 2 2 2 1 2 1 ...
 
 # The 5 omics features that most separate the clusters, one layer's worth.
 get_top_omics_features(fit, top_n = 5)[["methylome"]]
-#> cg_AC025171.1      cg_TDRD5       cg_HDGF cg_AL358472.7      cg_GRHL3 
-#>     0.5750393     0.4513173     0.4322713     0.3922378     0.3803111
+#>      cg_HSPD1      cg_GRHL3 cg_AL358472.7 cg_AC025171.1     cg_BTF3L4 
+#>     0.4470097     0.4252127     0.3933114     0.3909902     0.3398474
 ```
 
 ### Visualizing the clusters’ omics profiles
@@ -372,12 +435,19 @@ package:
 
 - [`lucid_3models_normal_outcome`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucid_3models_normal_outcome.html)
   – a full early/parallel/serial walkthrough, including feature
-  selection and bootstrap inference, for a **continuous** outcome.
+  selection and bootstrap inference **for each of the three
+  strategies**, for a **continuous** outcome.
 - [`lucid_3models_binary_outcome`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucid_3models_binary_outcome.html)
   – the same walkthrough for a **binary** outcome.
 - [`lucidus_full_functionality_guide`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucidus_full_functionality_guide.html)
   – a breadth-first tour of every exported function.
-
+- [`UPDATE-3.3.0`](docs/UPDATE-3.3.0.md) – a written review of the 3.3.0
+  correctness pass: every defect found and how it was fixed, and an
+  assessment of missing data, variable selection, bootstrap, `summary()`
+  and plotting against the two reference papers – including which parts
+  are faithful to published method, which are this package’s own
+  extensions for parallel and serial, and where the evidence is thinner.
+- `NEWS.md` – what changed in each release (3.3.1 at the top).
 
 ## Citation
 
