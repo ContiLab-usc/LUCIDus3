@@ -268,13 +268,13 @@ Once installed, every vignette below is available with `vignette("<name>")`.
 Rendered copies are also in [`docs/`](docs/) in this repository, viewable
 directly in a browser without installing the package:
 
-- [`lucid_3models_normal_outcome`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucid_3models_normal_outcome.html) --
+- [`lucid_3models_normal_outcome`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus3/blob/main/docs/lucid_3models_normal_outcome.html) --
   a full early/parallel/serial walkthrough, including feature selection and
   bootstrap inference **for each of the three strategies**, for a
   **continuous** outcome.
-- [`lucid_3models_binary_outcome`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucid_3models_binary_outcome.html) --
+- [`lucid_3models_binary_outcome`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus3/blob/main/docs/lucid_3models_binary_outcome.html) --
   the same walkthrough for a **binary** outcome.
-- [`lucidus_full_functionality_guide`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus-3.0/blob/main/docs/lucidus_full_functionality_guide.html) --
+- [`lucidus_full_functionality_guide`](https://htmlpreview.github.io/?https://github.com/ContiLab-usc/LUCIDus3/blob/main/docs/lucidus_full_functionality_guide.html) --
   a breadth-first tour of every exported function.
 - [`UPDATE-3.3.0`](docs/UPDATE-3.3.0.md) -- a written review of the 3.3.0
   correctness pass: every defect found and how it was fixed, and an assessment of
