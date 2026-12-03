@@ -110,6 +110,25 @@ keeps them finite.
 * The archived `mix` package is no longer listed in `Suggests`.
   `init_impute = "mix"` still works when `mix` is installed, and otherwise
   gives an informative error.
+* `tune_lucid(parallel = "snow")` evaluates its data arguments before sending
+  the grid to socket workers. Before, a call such as `tune_lucid(G = d$G, ...)`
+  failed on every candidate with "object 'd' not found", because the workers
+  received `d$G` unevaluated. This affected the early and parallel models, and
+  is the backend used on Windows.
+* `summary()` of a parallel or serial model fitted by `lucid()` with a
+  penalty reports the selection in the feature space that was supplied, as the
+  early summary and `get_selected_G()`/`get_selected_Z()` already did. Before,
+  it counted the refit model's own features, which are all selected after the
+  refit, so a fit that kept 2 of 6 exposures printed "2 / 2 (100%)". BIC and
+  the other fit statistics are unchanged.
+* `estimate_lucid()` accepts a parallel model's `K` as a list of single
+  integers (`K = list(2, 2)`), the form `lucid()` and `tune_lucid()` take,
+  instead of failing with "invalid 'type' (list) of argument".
+* `boot_lucid(parallel = "snow")` evaluates everything a replicate needs
+  before sending it to socket workers, the same safeguard as `tune_lucid()`.
+* The parallel-computing examples (in `boot_lucid()` and in the full
+  functionality guide) are shown but not run when the package is checked, so
+  checking or building the vignettes never starts worker processes.
 
 ## Notes for users of 3.3.0
 

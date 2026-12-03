@@ -212,6 +212,10 @@ run_lucid_bootstrap <- function(data, stat_fun, stat_args, t0, R,
     res
   }
   res <- if (!is.null(cl)) {
+    # Socket workers receive `one` serialized: evaluate everything it refers to
+    # here, so nothing is left to be evaluated where the caller's objects do
+    # not exist (see .force_env_promises() in tune_lucid.R).
+    .force_env_promises(environment(one))
     parallel::parLapply(cl, seq_len(R), one)
   } else if (ncores > 1L) {
     parallel::mclapply(seq_len(R), one, mc.cores = ncores, mc.preschedule = FALSE)

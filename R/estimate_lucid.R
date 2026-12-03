@@ -68,7 +68,7 @@ serial_em_control <- function(submodel, tol, max_itr, max_tot.itr) {
 #' @param Y a length N vector
 #' @param CoG an N by V matrix representing covariates to be adjusted for G -> X
 #' @param CoY an N by K matrix representing covariates to be adjusted for X -> Y
-#' @param K Number of latent clusters. If "early", an integer greater or equal to 2; If "parallel", an integer vector, same length as Z, with each element being an integer greater or equal to 2;
+#' @param K Number of latent clusters. If "early", an integer greater or equal to 2; If "parallel", an integer vector, same length as Z, with each element being an integer greater or equal to 2 (a list of single integers, \code{list(2, 2)}, as \code{lucid()} takes it, is also accepted);
 #' If "serial", a list, each element is either an integer like that for "early" or an list of integers like that for "parallel", same length as Z
 #' @param init_omic.data.model The \code{mclust} geometric model used to
 #' initialize the omics covariances. One of:
@@ -463,6 +463,13 @@ estimate_lucid <- function(lucid_model = c("early", "parallel","serial"),
   # set, rather than letting it surface from inside mclust as the opaque
   # "mclust failed for specified model".
   validate_geometry_arg(init_omic.data.model)
+  # lucid() and tune_lucid() take a parallel model's K as a list, one element
+  # per layer (K = list(2, 2)); accept the same form here instead of failing
+  # inside check_K() with "invalid 'type' (list) of argument".
+  if (lucid_model == "parallel" && is.list(K) &&
+      all(vapply(K, function(k) is.numeric(k) && length(k) == 1L, logical(1)))) {
+    K <- unlist(K)
+  }
   if (lucid_model == "early" || lucid_model == "parallel"){
     # ========================== Early Integration ==========================
     # ========================== LUCID IN PARALLEL ==========================

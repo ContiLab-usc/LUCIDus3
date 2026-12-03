@@ -216,12 +216,10 @@ boot1 <- suppressWarnings(
 
 # the replicates are independent refits, so they parallelize cleanly; each
 # replicate's seed is drawn up front, so set.seed() makes the run reproducible
-# for any number of cores
-set.seed(1008)
-boot2 <- suppressWarnings(
-  boot_lucid(G = G, Z = Z, Y = Y_normal, model = fit1, R = 4,
-             parallel = "multicore", ncpus = 2)
-)
+# for any number of cores. Use parallel = "multicore" on macOS/Linux and
+# parallel = "snow" on any platform, e.g.
+#   boot_lucid(G = G, Z = Z, Y = Y_normal, model = fit1, R = 500,
+#              parallel = "snow", ncpus = 4)
 
 # parallel integration: Z is a list of layers, and the result's beta/mu are
 # lists by layer

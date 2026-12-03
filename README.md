@@ -99,6 +99,22 @@ bootstrap:
 - **Separation.** `Beta_ridge` keeps the exposure-to-cluster and
   stage-to-stage coefficients finite when a cluster is almost perfectly
   predicted, and fits flag suspected separation.
+- **Selection reported as it was made.** After `lucid()` selects features and
+  refits on them, `summary()` of a parallel or serial model reports how many
+  of the supplied exposures and omics features the penalty kept (for example
+  `2 / 6`), as the early summary and `get_selected_G()`/`get_selected_Z()`
+  already did, instead of the refit's own all-selected count.
+- **Parallel computing on every platform.** `tune_lucid()` and `boot_lucid()`
+  run on several cores with `parallel = "multicore"` (macOS, Linux) or
+  `parallel = "snow"` (any platform, including Windows), with the same results
+  as a sequential run. `tune_lucid(parallel = "snow")` previously failed when
+  the data were given as expressions such as `d$G`.
+- **Validated.** In a simulation study (early, parallel, 2- and 3-stage serial;
+  normal and binary outcomes; `useY = TRUE` and `FALSE`) the 95% bootstrap
+  intervals covered the true values in 92% of 5,550 intervals with negligible
+  bias, and the warm start did not narrow them. G-computation
+  (`predict_lucid(g_computation = TRUE)`) recovered known exposure effects, and
+  `summary()` and `plot()` work for every model type.
 
 A recommended serial workflow:
 
@@ -110,7 +126,8 @@ set.seed(1)
 idx <- replicate(200, sample(nrow(G), replace = TRUE), simplify = FALSE)
 bt  <- boot_lucid(G = G, Z = Z, Y = Y, CoG = Cov, CoY = Cov, model = fit,
                   boot_indices = idx, boot_init = "reference",
-                  boot_n_starts = 4, ncores = 4)
+                  boot_n_starts = 4,
+                  parallel = "snow", ncpus = 4)  # or "multicore" on macOS/Linux
 bt$stability$units        # cluster stability per stage x layer
 boot_lucid_table(bt, fit) # estimates, CIs, sign agreement
 ```

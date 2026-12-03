@@ -733,12 +733,36 @@ summary.lucid_parallel <- function(object, ...) {
   
   # Prepare feature selection summary
   feature_summary <- list()
-  
+
+  # Report the selection in the feature space the user supplied. After
+  # lucid()'s refit on the selected features the fit's own `select` describes
+  # the reduced model and is all TRUE (it printed "2 / 2 selected" for a fit
+  # that had dropped four of six exposures); `$selection` holds the original
+  # record, as the early summary already uses via .reportable_selection().
+  # The npars/BIC above keep using the refit model's own dimensions.
+  rep_Gnames <- object$var.names$Gnames
+  rep_Znames <- object$var.names$Znames
+  sel_rec <- object$selection
+  if (!is.null(sel_rec) && !is.null(sel_rec$selectG) && !is.list(sel_rec$selectG)) {
+    selectG <- as.logical(sel_rec$selectG)
+    rep_Gnames <- if (!is.null(names(sel_rec$selectG))) names(sel_rec$selectG) else sel_rec$Gnames
+    if (!is.null(sel_rec$selectG_layer)) {
+      selectG_layer <- lapply(sel_rec$selectG_layer, as.logical)
+    }
+  }
+  if (!is.null(sel_rec) && is.list(sel_rec$selectZ) && length(sel_rec$selectZ) == nOmics) {
+    selectZ <- lapply(sel_rec$selectZ, as.logical)
+    rep_Znames <- lapply(seq_len(nOmics), function(i) {
+      nm <- names(sel_rec$selectZ[[i]])
+      if (is.null(nm)) sel_rec$Znames[[i]] else nm
+    })
+  }
+
   # G features summary (overall: selected in any layer)
   if(!is.null(selectG)) {
-    n_features <- min(length(object$var.names$Gnames), length(selectG))
+    n_features <- min(length(rep_Gnames), length(selectG))
     feature_summary$G <- data.frame(
-      Feature = object$var.names$Gnames[1:n_features],
+      Feature = rep_Gnames[1:n_features],
       Selected = selectG[1:n_features],
       row.names = NULL
     )
@@ -749,9 +773,9 @@ summary.lucid_parallel <- function(object, ...) {
     G_features_layer <- vector("list", nOmics)
     for(i in 1:nOmics) {
       selected_i <- selectG_layer[[i]]
-      n_features <- min(length(object$var.names$Gnames), length(selected_i))
+      n_features <- min(length(rep_Gnames), length(selected_i))
       G_features_layer[[i]] <- data.frame(
-        Feature = object$var.names$Gnames[1:n_features],
+        Feature = rep_Gnames[1:n_features],
         Selected = selected_i[1:n_features],
         row.names = NULL
       )
@@ -771,7 +795,7 @@ summary.lucid_parallel <- function(object, ...) {
       }
       selected_any <- .selectZ_feature_mask(selected_i)
       Z_features[[i]] <- data.frame(
-        Feature = object$var.names$Znames[[i]],
+        Feature = rep_Znames[[i]],
         Selected_in_clusters = selected_counts,
         Selected = selected_any,
         row.names = NULL
@@ -904,7 +928,24 @@ summary.lucid_serial <- function(object, ...){
           attr(boot_i, "suppress_note") <- TRUE
         }
       }
-      stage_summary[[i]] <- summary_lucid(submodels[[i]], boot.se = boot_i)
+      # After lucid()'s refit, each stage was refit on its selected features
+      # only, so its own `select` is all TRUE ("4 / 4 selected"). Hand the
+      # stage its slice of the original-feature-space record, as the early and
+      # parallel summaries use: the exposure selection belongs to stage 1 (a
+      # later stage's "G" is the previous stage's cluster probabilities), the
+      # omics selection to every stage. The degenerate-selection note is
+      # printed once for the whole model, so it is not repeated per stage.
+      stage_i <- submodels[[i]]
+      sel_rec <- object$selection
+      if (!is.null(sel_rec) && is.list(sel_rec$selectZ) && length(sel_rec$selectZ) >= i) {
+        stage_i$selection <- list(
+          selectG = if (i == 1L) sel_rec$selectG else NULL,
+          selectZ = sel_rec$selectZ[[i]],
+          Gnames = if (i == 1L) sel_rec$Gnames else NULL,
+          Znames = if (is.list(sel_rec$Znames)) sel_rec$Znames[[i]] else NULL,
+          degenerate_G = FALSE, degenerate_Z = FALSE, degenerate_Z_blocks = FALSE)
+      }
+      stage_summary[[i]] <- summary_lucid(stage_i, boot.se = boot_i)
       # As with the bootstrap note: the whole-model basis is printed once by
       # print.sumlucid_serial(), so the per-stage printers must not repeat it.
       stage_summary[[i]]$model_fit$bic_basis <- NULL

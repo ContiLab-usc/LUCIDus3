@@ -15,20 +15,21 @@ Authors@R: c(
            role = "ctb",
            comment = c(ORCID = "0000-0001-6615-0472"))
   )
-Description: Implements Latent Unknown Clusters By Integrating Multi-omics Data
-    (LUCID; Peng (2019) <doi:10.1093/bioinformatics/btz667>) for integrative
-    clustering with exposures, multi-omics data, and health outcomes.
-    Supports three integration strategies: early, parallel, and serial.
-    Provides model fitting and tuning, lasso-type regularization for exposure
-    and omics feature selection, handling of missing data, including both
-    sporadic and list-wise patterns, prediction, and g-computation for
-    estimating causal effects of exposures, bootstrap inference for
-    uncertainty estimation with label-aligned, warm-started replicates and
-    cluster-stability diagnostics, and S3 summary and plot methods. For the
-    multi-omics integration framework, see Jia (2024)
-    <https://journal.r-project.org/articles/RJ-2024-012/RJ-2024-012.pdf>.
-    For the missing-data imputation mechanism, see Jia (2024)
-    <doi:10.1093/bioadv/vbae123>.
+Description: Implements Latent Unknown Clustering Integrating Multi-omics Data
+    (LUCID; Peng et al. (2019) <doi:10.1093/bioinformatics/btz667>), which
+    estimates latent clusters jointly from exposures, multi-omics data and a
+    health outcome, with early, parallel (intermediate) or serial (late)
+    integration of the omics layers. Provides model fitting; model selection
+    over the number of clusters and over lasso-type penalties that select
+    exposures and omics features, with refitting on the selected features;
+    estimation with sporadic and list-wise missing omics data; prediction and
+    g-computation of exposure effects; bootstrap confidence intervals whose
+    replicates are aligned to the fitted model's cluster labels, with
+    cluster-stability diagnostics; parallel computation of tuning grids and
+    bootstrap replicates on all platforms; and summary and plot methods for
+    every model type. The multi-omics framework is described in Zhao et al.
+    (2024) <doi:10.32614/RJ-2024-012> and the missing-data extension in Zhao
+    et al. (2024) <doi:10.1093/bioadv/vbae123>.
 Depends: R (>= 3.6.0)
 License: MIT + file LICENSE
 Encoding: UTF-8

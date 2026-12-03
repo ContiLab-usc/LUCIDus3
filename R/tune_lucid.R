@@ -132,6 +132,11 @@ function (G, Z, Y, CoG = NULL, CoY = NULL, family = c("normal",
     parallel = c("no", "multicore", "snow"), ncpus = 1L, cl = NULL,
     ...)
 {
+    # Evaluate the data now. With parallel = "snow" the per-candidate fitting
+    # closure is serialized to socket workers; an argument still unevaluated
+    # (a promise such as `d$G`) would be evaluated on the worker, where the
+    # caller's objects do not exist ("object 'd' not found").
+    force(G); force(Z); force(Y); force(CoG); force(CoY)
     family <- normalize_family_label(family)
     parallel <- match.arg(parallel)
     ncpus <- as.integer(ncpus)
@@ -287,6 +292,8 @@ function (G, Z, Y, CoG = NULL, CoY = NULL, family = "normal",
     Rho_Z_Mu = 0, Rho_Z_Cov = 0, verbose_tune = FALSE,
     parallel = "no", ncpus = 1L, cl = NULL, ...)
 {
+    # See tune_lucid(): socket workers cannot evaluate the caller's promises.
+    force(G); force(Z); force(Y); force(CoG); force(CoY)
     family <- normalize_family_label(family)
     dots <- .drop_colliding_dot(list(...), "verbose")
     if (match.arg(lucid_model) == "early") {
@@ -450,6 +457,9 @@ function (G, Z, Y, CoG = NULL, CoY = NULL, family = "normal",
 #' @noRd
 run_tune_grid <- function(n, fit_one, parallel = "no", ncpus = 1L, cl = NULL) {
   ncpus <- as.integer(ncpus)
+  # Socket ("snow") workers receive fit_one serialized; any promise left in its
+  # environment would be evaluated there, without the caller's objects.
+  if (identical(parallel, "snow")) .force_env_promises(environment(fit_one))
   # check_na() re-runs inside every candidate fit, so its high-missingness
   # advisory used to repeat once per grid point (times n_starts, times every
   # bootstrap replicate).  It is a statement about the DATA, which every
@@ -489,6 +499,27 @@ run_tune_grid <- function(n, fit_one, parallel = "no", ncpus = 1L, cl = NULL) {
     }
   }
   parallel::parLapply(cl, seq_len(n), fit_one)
+}
+
+#' Evaluate every promise bound in an environment
+#'
+#' Used before a closure is sent to socket workers, so that arguments such as
+#' \code{G = d$G} travel as values rather than as expressions to be evaluated
+#' on a worker that has no \code{d}.
+#'
+#' @param env An environment (a function's evaluation frame).
+#' @return \code{env}, invisibly.
+#' @keywords internal
+#' @noRd
+.force_env_promises <- function(env) {
+  if (!is.environment(env) || identical(env, globalenv()) ||
+      isNamespace(env) || identical(env, baseenv()) || identical(env, emptyenv())) {
+    return(invisible(env))
+  }
+  for (nm in setdiff(ls(env, all.names = TRUE), "...")) {
+    try(get(nm, envir = env, inherits = FALSE), silent = TRUE)
+  }
+  invisible(env)
 }
 
 #' Cartesian product of nested tuning-grid values, preserving list structure

@@ -1,3 +1,25 @@
+## Resubmission
+
+This resubmits 3.3.1 after the incoming pre-test of 2026-12-03 failed on
+r-devel-windows-x86_64 (Debian was OK). The vignette
+`lucidus_full_functionality_guide.Rmd` stopped in chunk `parallel-tune` with
+"object 'd' not found".
+
+Cause and fix: `tune_lucid(parallel = "snow")` -- the backend the vignette used
+on Windows -- sent its fitting closure to socket workers with the data
+arguments still unevaluated, so `G = d$G` was evaluated on a worker that has
+no `d`. `tune_lucid()` now evaluates its data before dispatch (with a
+regression test). In addition, the vignette's parallel-computing chunks and
+the parallel `boot_lucid()` example are no longer run during checks, so no
+example, vignette or test run on CRAN starts worker processes.
+
+While preparing the resubmission we also corrected the feature-selection
+counts printed by `summary()` for parallel and serial models refit after
+selection (reporting only; no estimate changes) -- see NEWS.md.
+
+This is an update of LUCIDus 3.2.1 (the current CRAN version); the 3.3.0
+changes listed in NEWS.md were not released separately.
+
 ## Submission
 
 LUCIDus 3.3.1 merges the 3.3.0 correctness and parity release with fixes for
@@ -37,7 +59,9 @@ already fitted.
 * checking for future file timestamps ... NOTE (unable to verify current time;
   local network restriction)
 
-Tests under CRAN settings take 36 s and the vignette rebuild takes 2.3 min.
+Under CRAN settings the tests take 34 s, the vignette rebuild 115 s and the whole
+check about 4.5 min. The `parallel = "snow"` path was additionally exercised
+locally with the data held in the global workspace, as on the failing Windows run.
 
 ## Reverse dependencies
 

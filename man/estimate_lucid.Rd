@@ -48,7 +48,7 @@ Every omics block must hold at least 2 features: LUCID clusters a multivariate o
 
 \item{CoY}{an N by K matrix representing covariates to be adjusted for X -> Y}
 
-\item{K}{Number of latent clusters. If "early", an integer greater or equal to 2; If "parallel", an integer vector, same length as Z, with each element being an integer greater or equal to 2;
+\item{K}{Number of latent clusters. If "early", an integer greater or equal to 2; If "parallel", an integer vector, same length as Z, with each element being an integer greater or equal to 2 (a list of single integers, \code{list(2, 2)}, as \code{lucid()} takes it, is also accepted);
 If "serial", a list, each element is either an integer like that for "early" or an list of integers like that for "parallel", same length as Z}
 
 \item{init_omic.data.model}{The \code{mclust} geometric model used to

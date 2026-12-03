@@ -1055,12 +1055,16 @@ random-number streams, so a reproducible parallel bootstrap needs the
 `"L'Ecuyer-CMRG"` generator and a seed set *before* the call; the chunk below
 switches to it and restores the default afterwards.
 
-```{r parallel-setup}
+The chunks in this section are shown but not run when the vignette is built,
+so that building it never starts worker processes; copy them into your own
+session to use several cores.
+
+```{r parallel-setup, eval=FALSE}
 n_cores <- 2L
 backend <- if (.Platform$OS.type == "windows") "snow" else "multicore"
 ```
 
-```{r parallel-bootstrap, warning=FALSE}
+```{r parallel-bootstrap, eval=FALSE}
 old_kind <- RNGkind("L'Ecuyer-CMRG")
 set.seed(106)
 
@@ -1081,11 +1085,11 @@ RNGkind(old_kind[1])  # restore the default generator
 summary(fit_early, boot.se = boot_early_mc)
 ```
 
-`R = 30` on two cores still runs in a couple of seconds here; scaled up to
-`R = 500` on, say, eight cores, the same call is roughly eight times faster
-than the serial default.
+`R = 30` on two cores runs in a few seconds; scaled up to `R = 500` on, say,
+eight cores, the same call is roughly eight times faster than the serial
+default.
 
-```{r parallel-tune, warning=FALSE}
+```{r parallel-tune, eval=FALSE}
 tune_early_mc <- tune_lucid(
   G = d$G,
   Z = d$Z_early,
@@ -1110,8 +1114,8 @@ all.equal(tune_early_mc$tune_list, tune_early$tune_list)
 ```
 
 The tuning table is the same one produced serially in section 8.1 -- the
-`all.equal()` check confirms it; the `parallel` argument changes only how the
-grid is dispatched, not what it returns.
+`all.equal()` line returns `TRUE`; the `parallel` argument changes only how
+the grid is dispatched, not what it returns.
 
 ### 11.2 Stability of the clusters across resamples (3.3.1)
 
